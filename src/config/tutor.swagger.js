@@ -121,7 +121,9 @@ const paths = {
     post: {
       tags: ['AI Tutor'], security: bearer, summary: '대화방 생성',
       requestBody: { content: { 'application/json': { schema: ref('TutorConversationRequest') } } },
-      responses: { 201: ok('생성 성공', ref('TutorConversation')), 401: error, 422: error },
+      responses: { 201: ok('생성 성공', ref('TutorConversation')), 401: error,
+        422: { ...error, description: '요청 형식 오류 또는 지정한 주제·Stage·개념이 존재하지 않음' },
+        500: { ...error, description: '서버 내부 처리 오류' }, 503: error },
     },
     get: {
       tags: ['AI Tutor'], security: bearer, summary: '대화방 목록 (최근 대화 순)', parameters: [page, pageSize],

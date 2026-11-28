@@ -12,7 +12,8 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
   const options = JSON.parse(config);
   const { AppDataSource: db, User, UserSession, AccountToken, Topic, Stage, Concept, Question,
     QuestionChoice, StageQuestion, LearningAttempt, UserStageProgress, ReviewItem, ReviewMission,
-    Costume, UserCostume, UserEquippedCostume, UserWallet, UserGrowth, CharacterClass, UserCharacter, CoinLedger } = require('@leren/database');
+    Costume, UserCostume, UserEquippedCostume, UserWallet, UserGrowth, CharacterClass, UserCharacter, CoinLedger,
+    UserSetting, AiConversation } = require('@leren/database');
   const env = require('../../src/config/env');
   const previous = { ...db.options };
   const secrets = { jwtAccessSecret: env.jwtAccessSecret, jwtRefreshSecret: env.jwtRefreshSecret };
@@ -313,5 +314,113 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
       assert.equal(row.coinLedgerId, null);
     }
     for (const itemId of defaultItemIds) assert.ok(costumesAfter.some(row => row.itemId === itemId), `기본 한벌옷 미보유: ${itemId}`);
+  });
+
+  await t.test('Seoul statistics use inclusive days and match learning history', async () => {
+    await db.getRepository(LearningAttempt).save([
+      '2026-10-01T14:59:59.999Z', '2026-10-01T15:00:00.000Z',
+      '2026-10-02T14:59:59.999Z', '2026-10-02T15:00:00.000Z',
+    ].map((startedAt, index) => ({
+      userId: otherUser.userId, stageId: normal.stageId, attemptNo: index + 1, attemptType: 'PLAY', mode: 'START',
+      status: 'FAILED', endReason: 'QUESTIONS_EXHAUSTED', maxQuestionCount: 3, requiredCorrectCount: 2,
+      initialHp: 2, finalHp: 2, submittedCount: 3, correctCount: 0,
+      startedAt: new Date(startedAt), endedAt: new Date(startedAt),
+    })));
+    const stats = query => request('/api/v1/statistics/overall', { requestToken: otherToken, query });
+    assert.equal(ok(await stats('')).attempts, 4);
+    assert.equal(ok(await stats('?from=2026-10-02')).attempts, 3);
+    assert.equal(ok(await stats('?to=2026-10-02')).attempts, 3);
+    const oneDay = ok(await stats('?from=2026-10-02&to=2026-10-02'));
+    assert.deepEqual(oneDay, { attempts: 2, passedAttempts: 0, failedAttempts: 2, completedStages: 0 });
+    const history = ok(await request('/api/v1/learning/history', {
+      requestToken: otherToken, query: '?dateFrom=2026-10-02&dateTo=2026-10-02',
+    }));
+    assert.equal(history.total, oneDay.attempts);
+    for (const query of ['?from=2026-02-30', '?to=other', '?from=2026-10-03&to=2026-10-02']) {
+      assert.equal((await stats(query)).status, 422);
+    }
+  });
+
+  await t.test('first progress and notification writes tolerate contention without losing fields', async () => {
+    const changeProgress = contentPosition => request('/api/v1/learning/progress/' + normal.stageId, {
+      method: 'PUT', requestToken: otherToken, body: { contentPosition },
+    });
+    assert.equal((await changeProgress(32768)).status, 422);
+    const starts = await Promise.all([changeProgress(1), changeProgress(2), changeProgress(3)]);
+    assert.deepEqual(starts.map(result => ok(result).contentPosition), [1, 2, 3]);
+    const progresses = await db.getRepository(UserStageProgress).findBy({ userId: otherUser.userId, stageId: normal.stageId });
+    assert.equal(progresses.length, 1);
+    assert.equal(progresses[0].progressStatus, 'IN_PROGRESS');
+    assert.ok([1, 2, 3].includes(progresses[0].contentPosition));
+    await db.getRepository(UserStageProgress).update({ userId: otherUser.userId, stageId: normal.stageId }, { progressStatus: 'PASSED' });
+    await changeProgress(4);
+    assert.equal((await db.getRepository(UserStageProgress).findOneByOrFail({
+      userId: otherUser.userId, stageId: normal.stageId,
+    })).progressStatus, 'PASSED');
+
+    const patch = (route, body) => request('/api/v1/users/me/' + route, { method: 'PATCH', requestToken: otherToken, body });
+    const results = await Promise.all([
+      patch('notifications', { learningOn: true }),
+      patch('notification-settings', { reminderTime: '08:30' }),
+      patch('notification-settings', { timezone: 'UTC' }),
+    ]);
+    for (const result of results) ok(result);
+    const settings = await db.getRepository(UserSetting).findBy({ userId: otherUser.userId });
+    assert.equal(settings.length, 1);
+    assert.equal(settings[0].reminderEnabled, true);
+    assert.equal(settings[0].reminderTime, '08:30:00');
+    assert.equal(settings[0].timezone, 'UTC');
+  });
+
+  await t.test('missing tutor context references are 422 with a public field, without extra conversations', async () => {
+    const conversations = db.getRepository(AiConversation);
+    const before = await conversations.countBy({ userId: otherUser.userId });
+    for (const field of ['contextTopicId', 'contextStageId', 'contextConceptId']) {
+      const result = await request('/api/v1/tutor/conversations', {
+        method: 'POST', requestToken: otherToken, body: { [field]: randomUUID() },
+      });
+      assert.equal(result.status, 422, JSON.stringify(result.body));
+      assert.equal(result.body.code, 'VALIDATION_ERROR');
+      assert.ok(result.body.message.includes(field));
+      assert.ok(!result.body.message.includes('_fkey'));
+    }
+    assert.equal(await conversations.countBy({ userId: otherUser.userId }), before);
+  });
+
+  await t.test('canonical topic, Stage and concept handlers retain access control and response fields', async () => {
+    const paths = ['/api/v1/topics', '/api/v1/stages/' + normal.stageId, '/api/v1/concepts/' + concept.conceptId];
+    for (const route of paths) assert.equal((await request(route, { auth: false })).status, 401);
+    const [topics, stage, detail] = await Promise.all(paths.map(async route => ok(await request(route))));
+    assert.ok(topics.items.some(row => row.topicId === topic.topicId));
+    assert.equal(stage.stageId, normal.stageId);
+    assert.equal(typeof stage.isUnlocked, 'boolean');
+    assert.ok(Array.isArray(stage.concepts));
+    assert.equal(detail.conceptId, concept.conceptId);
+    assert.ok(Array.isArray(detail.cards));
+  });
+
+  await t.test('an internal unique violation is 500 and a terminated PostgreSQL connection is 503', async () => {
+    const post = () => request('/api/v1/tutor/conversations', { method: 'POST', requestToken: otherToken, body: {} });
+    const conversations = db.getRepository(AiConversation);
+    const before = await conversations.countBy({ userId: otherUser.userId });
+    const subscriber = {
+      listenTo: () => AiConversation,
+      afterInsert: event => event.manager.getRepository(UserSetting).insert({ userId: otherUser.userId }),
+    };
+    db.subscribers.push(subscriber);
+    try {
+      const integrity = await post();
+      assert.equal(integrity.status, 500);
+      assert.equal(integrity.body.code, 'INTERNAL_ERROR');
+      assert.ok(!JSON.stringify(integrity.body).includes('user_settings'));
+      // A test query terminates only its own connection to the isolated database.
+      subscriber.afterInsert = event => event.manager.query('SELECT pg_terminate_backend(pg_backend_pid())');
+      const connection = await post();
+      assert.equal(connection.status, 503);
+      assert.equal(connection.body.code, 'SERVICE_UNAVAILABLE');
+    } finally {
+      db.subscribers.splice(db.subscribers.indexOf(subscriber), 1);
+    }
+    assert.equal(await conversations.countBy({ userId: otherUser.userId }), before);
   });
 });

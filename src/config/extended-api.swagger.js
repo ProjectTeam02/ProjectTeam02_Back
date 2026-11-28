@@ -224,7 +224,10 @@ module.exports = {
       put: { ...secure('문항 북마크 등록', [uuid('questionId')]), description: 'PUBLISHED 문항만 북마크할 수 있습니다. 문항의 정오답과 관계없이 등록할 수 있습니다.' },
       delete: { ...secure('문항 북마크 해제', [uuid('questionId')]), description: '북마크 표시를 해제하며 오답 이력은 보존합니다.' },
     },
-    '/api/v1/statistics/overall': { get: secure('전체 학습 통계', [query('from', { type: 'string', format: 'date' }), query('to', { type: 'string', format: 'date' })]) },
+    '/api/v1/statistics/overall': { get: secure('전체 학습 통계', [
+      { ...query('from', { type: 'string', format: 'date' }), description: 'Asia/Seoul 기준 시작일 (포함)' },
+      { ...query('to', { type: 'string', format: 'date' }), description: 'Asia/Seoul 기준 종료일 (포함)' },
+    ]) },
     '/api/v1/statistics/concepts': { get: {
       ...secure('개념별 학습 통계', [query('sort', { type: 'string', enum: ['title', 'accuracy', 'attempts'] }), query('limit', { type: 'integer', minimum: 1, maximum: 100 }), query('topicId', { type: 'string', format: 'uuid' })],
         undefined, { 200: { description: '본인 개념별 통계', content: { 'application/json': { schema: { $ref: '#/components/schemas/ConceptStatisticsResponse' } } } } }),
