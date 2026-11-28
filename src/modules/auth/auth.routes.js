@@ -17,6 +17,7 @@ const env = require('../../config/env');
 const { webLoginCors } = require('./kakao-web-return');
 const { PostgresOAuthStore } = require('./kakao-postgres-oauth.store');
 const asyncHandler = require('../../common/utils/asyncHandler');
+const limit = require('./auth-rate-limit');
 
 const router = express.Router();
 const service = authService(AppDataSource, new KakaoClient());
@@ -27,12 +28,15 @@ function privateResponse(_req, res, next) {
   next();
 }
 router.use(['/kakao/start', '/kakao/exchange'], webLoginCors(env));
-router.post('/kakao/start', privateResponse, mobile.start);
-router.get('/kakao/callback', privateResponse, mobile.callback);
-router.post('/kakao/exchange', privateResponse, mobile.exchange);
-router.post('/signup', validate(authSchema.signup), controller.signup);
-router.post('/login', validate(authSchema.login), controller.login);
-router.post('/refresh', validate(authSchema.refresh), controller.refresh);
+router.post('/kakao/start', privateResponse, limit('KAKAO_START'), mobile.start);
+router.get('/kakao/callback', privateResponse, limit('KAKAO_CALLBACK'), mobile.callback);
+router.post('/kakao/exchange', privateResponse, limit('KAKAO_EXCHANGE'), mobile.exchange);
+router.post('/signup', limit('SIGNUP', true), validate(authSchema.signup), controller.signup);
+router.post('/login', limit('LOGIN', true), validate(authSchema.login), controller.login);
+router.post('/refresh', limit('REFRESH'), validate(authSchema.refresh), controller.refresh);
+// 요청 제한 후 기존 확장 라우터에서 재설정을 처리한다.
+router.post('/password-reset/request', limit('RESET_REQUEST', true));
+router.post('/password-reset/confirm', limit('RESET_CONFIRM'));
 router.post('/logout', asyncHandler(async (req, res, next) => {
   const token = String(req.headers.cookie || '').split(';').map(value => value.trim().split('='))
     .find(([name]) => name === 'refreshToken')?.[1];
@@ -42,5 +46,5 @@ router.post('/logout', asyncHandler(async (req, res, next) => {
   return res.json({ success: true, data: result });
 }));
 router.post('/logout', authMiddleware, controller.logout);
-router.post('/kakao', privateResponse, validate(authSchema.kakao), controller.kakao);
+router.post('/kakao', privateResponse, limit('KAKAO_LEGACY'), validate(authSchema.kakao), controller.kakao);
 module.exports = router;

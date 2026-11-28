@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, scryptSync } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const test = require('node:test');
 const listenTestServer = require('../helpers/listen-test-server');
@@ -45,8 +45,8 @@ test('password reset against Express, isolated PostgreSQL and a stub SMTP transp
   const origin = `${baseUrl}/api/v1`;
   const swagger = await (await fetch(`${baseUrl}/api-docs.json`)).json();
   for (const [path, flag, fields, statuses] of [
-    ['request', 'accepted', ['email'], ['200', '422', '503']],
-    ['confirm', 'reset', ['resetToken', 'newPassword'], ['200', '401', '422', '503']],
+    ['request', 'accepted', ['email'], ['200', '422', '429', '503']],
+    ['confirm', 'reset', ['resetToken', 'newPassword'], ['200', '401', '422', '429', '503']],
   ]) {
     const operation = swagger.paths[`/api/v1/auth/password-reset/${path}`].post;
     assert.deepEqual(operation.security, []);
@@ -96,6 +96,23 @@ test('password reset against Express, isolated PostgreSQL and a stub SMTP transp
     await until(async () => (await byToken(raw))?.sendCount === 1);
     return raw;
   }
+
+  await t.test('legacy hashes remain valid and concurrent email authentication preserves rows and sessions', async () => {
+    const email = 'legacy-' + suffix + '@example.test';
+    const salt = randomBytes(16).toString('hex');
+    const hash = ['scrypt', salt, scryptSync(oldPassword, salt, 64).toString('hex')].join('$');
+    const legacy = await users.save({ email, nickname: 'legacy-' + suffix, passwordHash: hash });
+    const results = await Promise.all([login(email), login(email), login(email, 'incorrect')]);
+    assert.deepEqual(results.map(result => result.status), [200, 200, 401]);
+    assert.equal((await users.findOneByOrFail({ userId: legacy.userId })).passwordHash, hash);
+    assert.equal(await sessions.countBy({ userId: legacy.userId }), 2);
+
+    const signup = { email: 'parallel-' + email, password: oldPassword, nickname: 'parallel-' + suffix };
+    const registrations = await Promise.all([request('/auth/signup', signup), request('/auth/signup', signup)]);
+    assert.deepEqual(registrations.map(result => result.status).sort(), [201, 409]);
+    assert.equal(await users.countBy({ email: signup.email }), 1);
+    assert.equal((await login(signup.email)).status, 200);
+  });
 
   await t.test('eligible local account, unknown email, and Kakao-only account return the same acceptance', async () => {
     const owner = await learner('identity');
@@ -211,7 +228,7 @@ test('password reset against Express, isolated PostgreSQL and a stub SMTP transp
     assert.ok([200, 401].includes(attempts[2].status));
     const saved = await users.findOneByOrFail({ userId: owner.user.userId });
     assert.ok(saved.passwordChangedAt);
-    assert.ok(verifyPassword(newPassword, saved.passwordHash));
+    assert.ok(await verifyPassword(newPassword, saved.passwordHash));
     assert.ok((await byToken(raw)).usedAt);
     assert.equal((await confirm(raw)).status, 401);
     const ownerSessions = await sessions.findBy({ userId: owner.user.userId });
