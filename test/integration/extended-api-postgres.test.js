@@ -37,7 +37,7 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
 
   const suffix = randomBytes(4).toString('hex');
   const users = db.getRepository(User);
-  const user = await users.save({ email: `extended-${suffix}@example.com`, passwordHash: hashPassword('old-password-123'), nickname: `확장${suffix}` });
+  const user = await users.save({ email: `extended-${suffix}@example.com`, passwordHash: await hashPassword('old-password-123'), nickname: `확장${suffix}` });
   const session = await db.getRepository(UserSession).save({ userId: user.userId, refreshTokenHash: randomBytes(32).toString('hex'),
     loginMethod: 'EMAIL', expiresAt: new Date(Date.now() + 3600000) });
   let token = issueAccessToken(user, session.sessionId);
