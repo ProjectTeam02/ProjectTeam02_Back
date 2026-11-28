@@ -228,7 +228,15 @@ test('#99: 답변 생성 중 같은 대화방 요청(동시 요청)은 409', asy
   const service = tutorService(dataSource, { answer: async body => aiAnswer(body.requestId) });
   const conversation = await service.createConversation(userId, { entryPoint: 'NAV' });
   const violation = Object.assign(new Error('duplicate key'), { driverError: { code: '23505', constraint: 'uq_ai_messages_one_pending_answer' } });
-  dataSource.transaction = async () => { throw violation; };
+  const getRepository = dataSource.manager.getRepository;
+  dataSource.manager.getRepository = entity => {
+    const repo = getRepository(entity);
+    if (entity !== AiMessage) return repo;
+    return { ...repo, save: message => {
+      if (message.role === 'ASSISTANT') throw violation;
+      return repo.save(message);
+    } };
+  };
   await assert.rejects(
     service.sendMessage(userId, { conversationId: conversation.conversationId, question: 'q', modelTier: 'BASIC', clientMessageId: null, context: null, knowledgeScope: null }, null),
     error => error.statusCode === 409,
