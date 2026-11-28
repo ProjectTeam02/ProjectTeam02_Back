@@ -445,7 +445,218 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     assert.equal((await slots.findOneByOrFail({ submissionId: slot.submissionId })).submittedAt, null);
     assert.equal((await attempts.findOneByOrFail({ reviewAttemptId: attempt.reviewAttemptId })).submittedCount, 0);
     assert.equal((await http('GET', attemptPath, actor)).status, 503);
-    await db.getRepository(E.Question).update(question.questionId, { status: 'RETIRED' });
+    const recovered = data(await http('POST', '/reviews/attempts', actor), 201);
+    assert.notEqual(recovered.reviewAttemptId, attempt.reviewAttemptId);
+    assert.equal(recovered.answers[0].question.choices[3].choiceId, replacement.choiceId);
+    assert.equal((await attempts.findOneByOrFail({ reviewAttemptId: attempt.reviewAttemptId })).status, 'ABANDONED');
+    assert.deepEqual((await slots.findOneByOrFail({ submissionId: slot.submissionId })).displayedChoiceOrder,
+      slot.question.choices.map(choice => choice.choiceId));
+  });
+
+  const reviewAttempts = db.getRepository(E.ReviewAttempt);
+  const reviewSlots = db.getRepository(E.ReviewSubmission);
+  const reviewQuestions = db.getRepository(E.Question);
+  const directReviewPath = '/reviews/attempts';
+  const reviewPath = attempt => `/review-attempts/${attempt.reviewAttemptId}`;
+  const reviewAnswer = (slot, choice = 0) => ({
+    submissionId: slot.submissionId, questionId: slot.questionId, choiceId: slot.question.choices[choice].choiceId,
+  });
+  const readReview = attempt => reviewAttempts.findOneByOrFail({ reviewAttemptId: attempt.reviewAttemptId });
+  const readReviewSlots = attempt => reviewSlots.find({
+    where: { reviewAttemptId: attempt.reviewAttemptId }, order: { sequenceNo: 'ASC' },
+  });
+
+  async function reviewFixture(label, count) {
+    const actor = await user(label);
+    const catalog = await save(E.Question, Array.from({ length: count }, (_, index) => ({
+      questionCode: `F03-${suffix}-${label}${index}`, conceptId: concept.conceptId,
+      questionText: `F03 ${label} content ${index}`, explanation: `F03 ${label} explanation ${index}`,
+      generatedBy: 'MANUAL', status: 'PUBLISHED',
+    })));
+    await save(E.QuestionChoice, catalog.flatMap(question => [1, 2, 3, 4].map(baseOrder => ({
+      questionId: question.questionId, baseOrder, choiceText: `보기 ${baseOrder}`, isCorrect: baseOrder === 1,
+    }))));
+    for (const question of catalog) data(await bookmark(actor, 'PUT', question.questionId));
+    return { actor, catalog };
+  }
+
+  await t.test('F-03 direct restart abandons retired slots, preserves history, and creates once under contention', async () => {
+    const { actor } = await reviewFixture('direct', 2);
+    const outsider = await user('F03타인');
+    const stageAttempt = await start(actor, normal);
+    const afterFirstAnswer = await grade(actor, normal, stageAttempt, true);
+    await grade(actor, normal, afterFirstAnswer, true);
+    const completed = data(await http('POST', directReviewPath, actor), 201);
+    for (const slot of completed.answers) data(await http('POST', `${reviewPath(completed)}/answers`, actor, reviewAnswer(slot)));
+    const completedBefore = await readReview(completed);
+    const completedSlotsBefore = await readReviewSlots(completed);
+    const old = data(await http('POST', directReviewPath, actor), 201);
+    const [answered, retired] = old.answers;
+    data(await http('POST', `${reviewPath(old)}/answers`, actor, reviewAnswer(answered, 1)));
+    const oldBefore = await readReview(old);
+    const slotsBefore = await readReviewSlots(old);
+    const itemBefore = await stored(actor, answered.question.questionCode);
+    const ledgers = () => Promise.all([E.ExpLedger, E.CoinLedger].map(entity => db.getRepository(entity).findBy({ userId: actor.id })));
+    const ledgerBefore = await ledgers();
+    assert.ok(ledgerBefore.every(entries => entries.length > 0));
+
+    await reviewQuestions.update(retired.questionId, { status: 'RETIRED' });
+    for (const response of [
+      await http('GET', reviewPath(old), actor),
+      await http('POST', `${reviewPath(old)}/answers`, actor, reviewAnswer(retired)),
+      await http('GET', reviewPath(old), outsider),
+      await http('POST', `${reviewPath(old)}/answers`, outsider, reviewAnswer(answered)),
+    ]) {
+      assert.equal(response.status, 404);
+      assert.equal(response.body.data, undefined);
+    }
+    const starts = await Promise.all(Array.from({ length: 3 }, () => http('POST', directReviewPath, actor)));
+    assert.deepEqual(starts.map(response => response.status).sort(), [200, 200, 201]);
+    const replacement = data(starts.find(response => response.status === 201), 201);
+    assert.notEqual(replacement.reviewAttemptId, old.reviewAttemptId);
+    assert.deepEqual(replacement.answers.map(slot => slot.questionId), [answered.questionId]);
+    assert.equal(replacement.answers[0].isCorrect, null);
+    assert.equal(replacement.answers[0].explanation, null);
+    assert.ok(!JSON.stringify(replacement).includes(retired.question.question));
+    for (const response of starts.filter(response => response.status === 200)) assert.deepEqual(data(response), replacement);
+    assert.deepEqual({ ...await readReview(old) }, { ...oldBefore, status: 'ABANDONED' });
+    assert.deepEqual(await readReviewSlots(old), slotsBefore);
+    assert.deepEqual(await readReview(completed), completedBefore);
+    assert.deepEqual(await readReviewSlots(completed), completedSlotsBefore);
+    assert.deepEqual(await stored(actor, answered.question.questionCode), itemBefore);
+    assert.deepEqual(await ledgers(), ledgerBefore);
+  });
+
+  await t.test('F-03 recovery skips a malformed candidate and uses the next eligible question', async () => {
+    const { actor, catalog: [oldQuestion, malformed, eligible] } = await reviewFixture('pool', 3);
+    const mission = await save(E.ReviewMission, {
+      userId: actor.id, conceptCode: concept.conceptCode, firstRegisteredAt: new Date(),
+      dueDate: seoulDatePlusDays(new Date(), 0), targetQuestionCount: 1, status: 'AVAILABLE',
+    });
+    for (const [index, question] of [oldQuestion, malformed, eligible].entries()) {
+      await items.update({ userId: actor.id, questionCode: question.questionCode }, { lastAnsweredAt: new Date(2020, 0, index + 1) });
+    }
+    const path = `/reviews/missions/${mission.missionId}/attempts`;
+    const old = data(await http('POST', path, actor), 201);
+    assert.equal(old.answers[0].questionId, oldQuestion.questionId);
+    await db.getRepository(E.QuestionChoice).delete({ questionId: malformed.questionId });
+    await reviewQuestions.update(oldQuestion.questionId, { status: 'RETIRED' });
+    const replacement = data(await http('POST', path, actor), 201);
+    assert.deepEqual(replacement.answers.map(slot => slot.questionId), [eligible.questionId]);
+    assert.equal((await readReview(old)).status, 'ABANDONED');
+  });
+
+  await t.test('F-03 mission restart reuses the mission and serializes with completion and duplicate submission', async () => {
+    const { actor } = await reviewFixture('mission', 2);
+    const mission = await save(E.ReviewMission, {
+      userId: actor.id, conceptCode: concept.conceptCode, firstRegisteredAt: new Date(),
+      dueDate: seoulDatePlusDays(new Date(), 0), targetQuestionCount: 2, status: 'AVAILABLE',
+    });
+    const path = `/reviews/missions/${mission.missionId}/attempts`;
+    const old = data(await http('POST', path, actor), 201);
+    const retired = old.answers[0];
+    await reviewQuestions.update(retired.questionId, { status: 'RETIRED' });
+    const replacement = data(await http('POST', path, actor), 201);
+    assert.notEqual(replacement.reviewAttemptId, old.reviewAttemptId);
+    assert.equal(replacement.missionId, mission.missionId);
+    assert.equal(replacement.answers[0].questionId, old.answers[1].questionId);
+    assert.equal(replacement.questionCount, 1);
+    assert.equal((await readReview(old)).status, 'ABANDONED');
+    const activeMission = await missions.findOneByOrFail({ missionId: mission.missionId });
+    assert.equal(activeMission.dueDate, mission.dueDate);
+    assert.equal(activeMission.targetQuestionCount, mission.targetQuestionCount);
+    assert.equal(activeMission.status, 'IN_PROGRESS');
+
+    const postAnswer = () => http('POST', `${reviewPath(replacement)}/answers`, actor, reviewAnswer(replacement.answers[0]));
+    const [answered, restarted, duplicate] = await Promise.all([postAnswer(), http('POST', path, actor), postAnswer()]);
+    const results = [data(answered), data(duplicate)];
+    assert.equal(results.filter(result => result.result.duplicate === true).length, 1);
+    assert.ok(results.every(result => result.status === 'COMPLETED' && result.submittedCount === 1));
+    assert.ok([200, 409].includes(restarted.status), JSON.stringify(restarted.body));
+    if (restarted.status === 200) assert.equal(data(restarted).reviewAttemptId, replacement.reviewAttemptId);
+    assert.equal((await http('POST', path, actor)).status, 409);
+    assert.equal(await reviewAttempts.countBy({ missionId: mission.missionId }), 2);
+    assert.ok((await missions.findOneByOrFail({ missionId: mission.missionId })).completedAt);
+  });
+
+  await t.test('F-03 no eligible content commits abandonment and later allows a new attempt', async () => {
+    const { actor, catalog: [retired] } = await reviewFixture('empty', 1);
+    const mission = await save(E.ReviewMission, {
+      userId: actor.id, conceptCode: concept.conceptCode, firstRegisteredAt: new Date(),
+      dueDate: seoulDatePlusDays(new Date(), 0), targetQuestionCount: 1, status: 'AVAILABLE',
+    });
+    const path = `/reviews/missions/${mission.missionId}/attempts`;
+    const old = data(await http('POST', path, actor), 201);
+    await reviewQuestions.update(retired.questionId, { status: 'RETIRED' });
+    for (let retry = 0; retry < 2; retry += 1) {
+      const response = await http('POST', path, actor);
+      assert.equal(response.status, 409);
+      assert.equal(response.body.code, 'CONFLICT');
+    }
+    assert.equal((await readReview(old)).status, 'ABANDONED');
+    assert.equal((await missions.findOneByOrFail({ missionId: mission.missionId })).status, 'AVAILABLE');
+    assert.equal(await reviewAttempts.countBy({ missionId: mission.missionId }), 1);
+    await reviewQuestions.update(retired.questionId, { status: 'PUBLISHED' });
+    assert.notEqual(data(await http('POST', path, actor), 201).reviewAttemptId, old.reviewAttemptId);
+  });
+
+  await t.test('F-03 replacement write failure rolls back partial writes and retains abandonment', async () => {
+    const { actor, catalog: [retired, malformed, eligible] } = await reviewFixture('save', 3);
+    const old = data(await http('POST', directReviewPath, actor), 201);
+    const slotsBefore = await readReviewSlots(old);
+    await reviewQuestions.update(retired.questionId, { status: 'RETIRED' });
+    await db.getRepository(E.QuestionChoice).delete({ questionId: malformed.questionId });
+    let failedWrite = false;
+    const subscriber = {
+      listenTo: () => E.ReviewSubmission,
+      async afterInsert(event) {
+        failedWrite = true;
+        await event.manager.query('SELECT 1 / 0');
+      },
+    };
+    db.subscribers.push(subscriber);
+    try {
+      const failed = await http('POST', directReviewPath, actor);
+      assert.equal(failed.status, 503, JSON.stringify(failed.body));
+      assert.equal(failed.body.code, 'SERVICE_UNAVAILABLE');
+      assert.ok(failedWrite);
+    } finally {
+      db.subscribers.splice(db.subscribers.indexOf(subscriber), 1);
+    }
+    assert.equal((await readReview(old)).status, 'ABANDONED');
+    assert.equal(await reviewAttempts.countBy({ userId: actor.id }), 1);
+    assert.deepEqual(await readReviewSlots(old), slotsBefore);
+    const replacement = data(await http('POST', directReviewPath, actor), 201);
+    assert.notEqual(replacement.reviewAttemptId, old.reviewAttemptId);
+    assert.deepEqual(replacement.answers.map(slot => slot.questionId), [eligible.questionId]);
+  });
+
+  await t.test('F-03 a temporary PostgreSQL lock timeout does not abandon a healthy attempt', async testContext => {
+    const { actor } = await reviewFixture('timeout', 1);
+    const old = data(await http('POST', directReviewPath, actor), 201);
+    const runner = db.createQueryRunner();
+    await runner.startTransaction();
+    try {
+      await runner.query('LOCK TABLE content.question_choices IN ACCESS EXCLUSIVE MODE');
+      const transaction = db.transaction.bind(db);
+      const mocked = testContext.mock.method(db, 'transaction', run => transaction(async manager => {
+        await manager.query("SET LOCAL lock_timeout = '100ms'");
+        return run(manager);
+      }));
+      try {
+        const failed = await http('POST', directReviewPath, actor);
+        assert.equal(failed.status, 503, JSON.stringify(failed.body));
+        assert.equal(failed.body.code, 'SERVICE_UNAVAILABLE');
+      } finally {
+        mocked.mock.restore();
+      }
+    } finally {
+      await runner.rollbackTransaction();
+      await runner.release();
+    }
+    assert.equal((await readReview(old)).status, 'IN_PROGRESS');
+    assert.equal(await reviewAttempts.countBy({ userId: actor.id }), 1);
+    assert.deepEqual(data(await http('POST', directReviewPath, actor)), old);
   });
 
   // --------------------------------------------------
