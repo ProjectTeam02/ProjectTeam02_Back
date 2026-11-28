@@ -15,6 +15,7 @@ services:
   api:
     image: ${ECR_REGISTRY:?ECR_REGISTRY 필요 (deploy.sh로 실행)}/leren-backend:${BACKEND_TAG:?BACKEND_TAG 필요}
     init: true
+    stop_grace_period: 65s
     env_file:
       - path: /opt/leren/env/backend.env
         format: raw

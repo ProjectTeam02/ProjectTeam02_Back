@@ -31,7 +31,8 @@ function quotaService(dataSource) {
         if (used >= env.aiDailyLimit) throw AppError.rateLimited();
         if (reservation) {
           const repo = repoFor(manager);
-          await repo.save(repo.create(reservation));
+          // Stamp the reservation after waiting on the quota lock, when the work is actually claimed.
+          await repo.save(repo.create({ ...reservation, reservedAt: new Date() }));
         }
         return { used, remaining: Math.max(0, env.aiDailyLimit - used - 1) };
       };

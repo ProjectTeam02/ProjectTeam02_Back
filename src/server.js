@@ -13,16 +13,21 @@ require('dotenv').config();
 const app = require('./app');
 const { connectDatabase } = require('./config/database');
 const { startReminderScheduler } = require('./modules/notifications/reminder.scheduler');
+const createShutdown = require('./common/utils/graceful-shutdown');
 
 const port = process.env.PORT || 3000;
 
 connectDatabase()
-  .then(() => {
-    app.listen(port, () => {
+  .then(database => {
+    let reminderScheduler;
+    const server = app.listen(port, () => {
       console.log(`Server listening on port ${port}`);
       // 학습 알림 스케줄러: PUSH_SCHEDULER_ENABLED=true일 때만 시작 (기본 꺼짐)
-      startReminderScheduler();
+      reminderScheduler = startReminderScheduler();
     });
+    const shutdown = createShutdown(server, database, { stopBackgroundWork: () => reminderScheduler?.stop() });
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
   })
   .catch((err) => {
     console.error('Database connection failed:', err);

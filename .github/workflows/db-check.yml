@@ -101,6 +101,10 @@ jobs:
         env:
           LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local"}'
         run: node --test test/integration/learning-history-accuracy-postgres.test.js
+      - name: AI 튜터 고착 복구 및 출처 정합성 (PostgreSQL)
+        env:
+          LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local","sourceAdmin":{"username":"leren_admin","password":"admin_ci"}}'
+        run: node --test test/integration/tutor-recovery-postgres.test.js
       - name: AI 튜터 학습자 프로필 집계·개인화 전달 (BE-04, 실제 PostgreSQL)
         env:
           LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local"}'
