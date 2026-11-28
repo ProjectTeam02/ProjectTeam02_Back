@@ -102,7 +102,20 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
     async createConversation(userId, input) {
       const repo = repoFor(AiConversation);
       const conversation = repo.create({ userId, entryPoint: input.entryPoint || null, contextTopicId: input.contextTopicId || null, contextStageId: input.contextStageId || null, contextConceptId: input.contextConceptId || null });
-      return conversationDto.conversation(await repo.save(conversation));
+      try {
+        return conversationDto.conversation(await repo.save(conversation));
+      } catch (error) {
+        const contextByConstraint = {
+          ai_conversations_context_topic_id_fkey: 'contextTopicId',
+          ai_conversations_context_stage_id_fkey: 'contextStageId',
+          ai_conversations_context_concept_id_fkey: 'contextConceptId',
+        };
+        const field = Object.hasOwn(contextByConstraint, error.driverError?.constraint) && contextByConstraint[error.driverError.constraint];
+        if (error.driverError?.code === '23503' && field) {
+          throw AppError.validation(`${field}에 해당하는 학습 콘텐츠를 찾을 수 없습니다.`);
+        }
+        throw error;
+      }
     },
     async listConversations(userId, { skip, take, page, pageSize }) {
       const repo = repoFor(AiConversation);

@@ -8,9 +8,9 @@ const validate = require('../../common/middleware/validate.middleware');
 const asyncHandler = require('../../common/utils/asyncHandler');
 const AppError = require('../../common/errors/AppError');
 const { AppDataSource } = require('../../config/database');
-const { In, IsNull, Not } = require('typeorm');
+const { And, In, IsNull, LessThan, MoreThanOrEqual, Not } = require('typeorm');
 const {
-  User, UserSetting, CharacterClass, UserCharacter, Topic, Stage, Concept, ConceptSection,
+  User, UserSetting, CharacterClass, UserCharacter, Topic, Stage, Concept,
   StageQuestion, Question, QuestionChoice, LearningAttempt, QuestionSubmission,
   UserStageProgress, UserGrowth, UserWallet, ExpLedger, CoinLedger,
   ReviewItem, ReviewMission, ReviewAttempt, ReviewSubmission, StudyPlan,
@@ -18,6 +18,8 @@ const {
 } = require('@leren/database');
 const passwordReset = require('../auth/password-reset.service')(AppDataSource);
 const notificationSetting = require('../notifications/dto/notificationSetting.dto');
+const saveNotificationSettings = require('../notifications/notification-settings.repository');
+const { dayRange } = require('../calendar/calendar-date');
 const requestDto = require('./dto/extendedRequest.dto');
 const responseDto = require('./dto/extendedResponse.dto');
 const userUpdateDto = require('../users/dto/updateUserRequest.dto');
@@ -325,19 +327,6 @@ function routes() {
     const stages = await repo(manager, Stage).find({ where: { topicId: topic.topicId, status: 'PUBLISHED' }, order: { stageNo: 'ASC' } });
     return { topicId: topic.topicId, topicCode: topic.topicCode, title: topic.title, description: topic.description, stages: stages.map(publicStage) };
   }))));
-  router.get('/concepts/:conceptId', auth, asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
-    const concept = await repo(manager, Concept).findOneBy({ conceptId: id(req.params.conceptId, 'conceptId'), status: 'PUBLISHED' });
-    if (!concept) throw AppError.notFound('공개된 개념을 찾을 수 없습니다.');
-    const sections = await repo(manager, ConceptSection).find({ where: { conceptId: concept.conceptId }, order: { sortOrder: 'ASC' } });
-    return { conceptId: concept.conceptId, conceptCode: concept.conceptCode, topicId: concept.topicId,
-      version: concept.version, title: concept.title, shortDefinition: concept.shortDefinition,
-      summary: concept.summary, estimatedMinutes: concept.estimatedMinutes, sections };
-  }))));
-  router.get('/stages/:stageId', auth, asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
-    const stage = await repo(manager, Stage).findOne({ where: { stageId: id(req.params.stageId, 'stageId'), status: 'PUBLISHED' }, relations: { topic: true } });
-    if (!stage) throw AppError.notFound('공개된 Stage를 찾을 수 없습니다.');
-    return publicStage(stage);
-  }))));
   router.post('/stages/:stageId/relearn', auth, validate(requestDto.pathOnly('stageId')), asyncHandler(async (req, res) => {
     const result = await quizContractService.relearn(req.user.sub, req.params.stageId);
     return data(res, result, result.resumed ? 200 : 201);
@@ -369,10 +358,13 @@ function routes() {
     const stageId = req.params.stageId; const position = req.body.contentPosition;
     const stage = await repo(manager, Stage).findOneBy({ stageId, status: 'PUBLISHED' }); if (!stage) throw AppError.notFound('Stage를 찾을 수 없습니다.');
     if (stage.stageType === 'BOSS') throw AppError.validation('Boss Stage에는 학습 진도를 저장할 수 없습니다.');
-    let progress = await repo(manager, UserStageProgress).findOneBy({ userId: req.user.sub, stageId });
-    if (!progress) progress = repo(manager, UserStageProgress).create({ userId: req.user.sub, stageId, progressStatus: 'IN_PROGRESS', startedAt: new Date() });
-    progress.contentPosition = position; progress.contentPositionUpdatedAt = new Date();
-    await repo(manager, UserStageProgress).save(progress);
+    const progressRepo = repo(manager, UserStageProgress);
+    const userId = req.user.sub;
+    const now = new Date();
+    await progressRepo.createQueryBuilder().insert().values({
+      userId, stageId, progressStatus: 'IN_PROGRESS', startedAt: now, contentPosition: position, contentPositionUpdatedAt: now,
+    }).orUpdate(['content_position', 'content_position_updated_at'], ['user_id', 'stage_id']).execute();
+    const progress = await progressRepo.findOneByOrFail({ userId, stageId });
     return progressResponseDto.updated(progress);
   }))));
   // 앱이 쓰는 /learning/history/LEARNING/{recordId}와 같은 응답 (이력 DTO). 이 확장 경로는 정리 이슈에서 삭제 예정
@@ -427,10 +419,7 @@ function routes() {
   }));
   // 보낸 필드만 바꾸고 나머지는 유지한다
   router.patch('/users/me/notification-settings', auth, validate(requestDto.notificationUpdate), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
-    let setting = await repo(manager, UserSetting).findOne({ where: { userId: req.user.sub }, lock: { mode: 'pessimistic_write' } });
-    if (!setting) setting = repo(manager, UserSetting).create({ userId: req.user.sub });
-    for (const key of notificationSetting.UPDATE_FIELDS) if (req.body[key] !== undefined) setting[key] = req.body[key];
-    return notificationSetting.response(await repo(manager, UserSetting).save(setting));
+    return notificationSetting.response(await saveNotificationSettings(manager, req.user.sub, req.body));
   }))));
   // 호환 경로: 직업 최초 선택(PATCH /users/me/character-class)과 같은 동작. 정리 이슈에서 삭제 예정
   router.put('/users/me/character/class', auth, validate(userSchema.characterClass), asyncHandler(async (req, res) => data(res, await characterService.select(req.user.sub, req.body.classCode))));
@@ -501,11 +490,13 @@ function routes() {
   router.get('/home/summary', auth, validate(requestDto.empty), asyncHandler(async (req, res) => data(res, await summary(req.user.sub))));
   router.get('/mypage/summary', auth, validate(requestDto.empty), asyncHandler(async (req, res) => data(res, await summary(req.user.sub))));
   router.get('/statistics/overall', auth, validate(requestDto.statisticsOverall), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
-    const attempts = await repo(manager, LearningAttempt).findBy({ userId: req.user.sub });
-    const from = req.query.from ? new Date(`${req.query.from}T00:00:00.000Z`) : null;
-    const to = req.query.to ? new Date(`${req.query.to}T23:59:59.999Z`) : null;
-    const filtered = attempts.filter(row => (!from || row.startedAt >= from) && (!to || row.startedAt <= to));
-    return responseDto.statisticsOverall(filtered);
+    const { from, to } = req.query;
+    const bounds = [];
+    if (from) bounds.push(MoreThanOrEqual(dayRange(from).start));
+    if (to) bounds.push(LessThan(dayRange(to).end));
+    const where = { userId: req.user.sub };
+    if (bounds.length) where.startedAt = And(...bounds);
+    return responseDto.statisticsOverall(await repo(manager, LearningAttempt).findBy(where));
   }))));
   router.get('/statistics/concepts', auth, validate(requestDto.statisticsConcepts), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
     const concepts = await repo(manager, Concept).find({ where: { status: 'PUBLISHED' }, order: { title: 'ASC' } });
