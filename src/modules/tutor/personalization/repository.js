@@ -57,9 +57,14 @@ const REASSESSMENT_CANDIDATES_SQL = `
 SELECT q.question_id, q.question_code, q.version, c.concept_code, q.difficulty
   FROM content.questions q
   JOIN content.concepts c ON c.concept_id = q.concept_id
+  JOIN content.topics t ON t.topic_id = c.topic_id
  WHERE q.status = 'PUBLISHED'
    AND c.status = 'PUBLISHED'
+   AND t.status = 'PUBLISHED'
    AND c.concept_code = $2
+   -- 실제 출제 가능한 문항만: 선택지 정확히 4개, 정답 정확히 1개 (quizzes/question-pool-policy.js hasAnswerKey와 같은 규칙)
+   AND (SELECT count(*) FROM content.question_choices ch WHERE ch.question_id = q.question_id) = 4
+   AND (SELECT count(*) FROM content.question_choices ch WHERE ch.question_id = q.question_id AND ch.is_correct) = 1
    AND NOT EXISTS (
      SELECT 1
        FROM learning.question_submissions qs

@@ -52,11 +52,19 @@ async function loadSources(manager, documentIds) {
 
 async function loadPrerequisites(manager, conceptCode) {
   return manager.query(`
-    SELECT concept_code, prerequisite_concept_code, review_status,
-           reviewed_by, reviewed_at, display_order
-      FROM content.concept_prerequisites
-     WHERE concept_code = $1
-     ORDER BY display_order ASC, prerequisite_concept_code ASC
+    SELECT p.concept_code, p.prerequisite_concept_code, p.review_status,
+           p.reviewed_by, p.reviewed_at, p.display_order,
+           EXISTS (
+             SELECT 1
+               FROM content.concepts pc
+               JOIN content.topics pt ON pt.topic_id = pc.topic_id
+              WHERE pc.concept_code = p.prerequisite_concept_code
+                AND pc.status = 'PUBLISHED'
+                AND pt.status = 'PUBLISHED'
+           ) AS prerequisite_published
+      FROM content.concept_prerequisites p
+     WHERE p.concept_code = $1
+     ORDER BY p.display_order ASC, p.prerequisite_concept_code ASC
   `, [conceptCode]);
 }
 
@@ -80,10 +88,11 @@ function sourceProblems(documentIds, rows) {
   return reasons;
 }
 
-// 선수 관계는 승인·검수 기록이 모두 있는 것만 근거로 쓴다.
+// 선수 관계는 승인·검수 기록이 모두 있고, 선수 개념 자체가 공개(PUBLISHED, 공개 주제)인 것만 근거로 쓴다.
 // 미승인 관계는 개념 전체를 막지 않고 Context에서 제외한다 (conceptContext.js와 같은 정책, #164 운영 26행은 PENDING으로 시작).
 function approvedPrerequisite(row) {
-  return String(row.review_status || '').toUpperCase() === 'APPROVED' && Boolean(row.reviewed_by) && Boolean(row.reviewed_at);
+  return String(row.review_status || '').toUpperCase() === 'APPROVED' && Boolean(row.reviewed_by) && Boolean(row.reviewed_at)
+    && row.prerequisite_published === true;
 }
 
 async function verifiedContext(manager, identifiers) {

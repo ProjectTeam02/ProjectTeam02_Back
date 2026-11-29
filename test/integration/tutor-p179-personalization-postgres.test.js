@@ -73,6 +73,9 @@ test('#179 verified context and personalization against PostgreSQL', { skip: !co
   await concept('Q', [docs.ok]);
   await save(E.ConceptPrerequisite, { conceptCode: code('A'), prerequisiteConceptCode: code('P'), displayOrder: 1, reviewStatus: 'APPROVED', ...reviewed });
   await save(E.ConceptPrerequisite, { conceptCode: code('A'), prerequisiteConceptCode: code('Q'), displayOrder: 2, reviewStatus: 'PENDING', reviewedAt: null });
+  // 승인된 관계지만 선수 개념이 비공개(DRAFT) → 목록에서 제외
+  await save(E.Concept, { topicId: topic.topicId, conceptCode: code('D'), status: 'DRAFT', title: '비공개 선수', sourceDocumentIds: [docs.ok] });
+  await save(E.ConceptPrerequisite, { conceptCode: code('A'), prerequisiteConceptCode: code('D'), displayOrder: 3, reviewStatus: 'APPROVED', ...reviewed });
 
   await t.test('verifiedContext: 승인 출처·라이선스만 VERIFIED, 미승인 선수 관계는 제외', async () => {
     const ok = await verifiedContext(db.manager, { conceptCode: code('A') });
@@ -99,8 +102,18 @@ test('#179 verified context and personalization against PostgreSQL', { skip: !co
   for (let i = 0; i < 3; i += 1) {
     const q = await save(E.Question, { conceptId: A.conceptId, questionCode: `P179-Q${i}-${suffix}`, status: 'PUBLISHED',
       generatedBy: 'MANUAL', questionText: `문항 ${i}`, explanation: '해설' });
-    q.choices = await save(E.QuestionChoice, [1, 2].map(baseOrder => ({ questionId: q.questionId, baseOrder, choiceText: `보기 ${baseOrder}`, isCorrect: baseOrder === 1 })));
+    q.choices = await save(E.QuestionChoice, [1, 2, 3, 4].map(baseOrder => ({ questionId: q.questionId, baseOrder, choiceText: `보기 ${baseOrder}`, isCorrect: baseOrder === 1 })));
     questions.push(q);
+  }
+  // 출제할 수 없는 공개 문항: 선택지 3개 / 정답 0개 → 재평가 후보에서 빠져야 한다
+  // (정답 2개 이상은 DB 제약 uq_question_choices_one_correct가 이미 막는다)
+  const unplayable = [];
+  for (const [label, correct] of [['THREE', [1]], ['NO_ANSWER', []]]) {
+    const q = await save(E.Question, { conceptId: A.conceptId, questionCode: `P179-${label}-${suffix}`, status: 'PUBLISHED',
+      generatedBy: 'MANUAL', questionText: label, explanation: '해설' });
+    const orders = label === 'THREE' ? [1, 2, 3] : [1, 2, 3, 4];
+    await save(E.QuestionChoice, orders.map(baseOrder => ({ questionId: q.questionId, baseOrder, choiceText: `보기 ${baseOrder}`, isCorrect: correct.includes(baseOrder) })));
+    unplayable.push(q.questionId);
   }
   const stage = await save(E.Stage, { topicId: topic.topicId, stageNo: 1, stageCode: `P179-S-${suffix}`, stageType: 'NORMAL', status: 'PUBLISHED',
     title: 'Stage', maxQuestionCount: 3, requiredCorrectCount: 2, initialMonsterHp: 2, rewardTotalExp: 0, rewardEconomyExp: 0, rewardCoin: 0 });
@@ -153,6 +166,7 @@ test('#179 verified context and personalization against PostgreSQL', { skip: !co
     assert.equal(JSON.stringify(mine).includes(other.id), false);
     // 재평가 후보: 공개 문항 중 본인이 아직 풀지 않은 것만 (questions[2])
     assert.deepEqual(mine.reassessmentQuestions.map(q => q.questionId), [questions[2].questionId]);
+    assert.equal(mine.reassessmentQuestions.some(q => unplayable.includes(q.questionId)), false);
     assert.equal(mine.recommendation.conceptCode, code('A'));
     assert.equal(mine.recommendation.action, 'REASSESS_APPROVED_QUESTIONS');
   });
