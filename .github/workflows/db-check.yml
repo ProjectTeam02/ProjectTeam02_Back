@@ -37,6 +37,8 @@ jobs:
       - run: npm ci
       - name: 웹·모바일 카카오와 Refresh Token (격리 PostgreSQL)
         run: pwsh -NoProfile -File test/integration/run-kakao-postgres.ps1
+      - name: Topic·Stage·Concept API 계약 (격리 PostgreSQL)
+        run: pwsh -NoProfile -File test/integration/run-economy-content-postgres.ps1
       - name: 1. 스키마·계정 생성 (app + ai + ai RAG·벡터 테이블)
         run: |
           PGPASSWORD=admin_ci psql -h localhost -U leren_admin -d leren -v ON_ERROR_STOP=1 -f database/sql/init/01_app_schema.sql
@@ -101,6 +103,30 @@ jobs:
         env:
           LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local"}'
         run: node --test test/integration/learning-history-accuracy-postgres.test.js
+      - name: AI 튜터 고착 복구 및 출처 정합성 (PostgreSQL)
+        env:
+          LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local","sourceAdmin":{"username":"leren_admin","password":"admin_ci"}}'
+        run: node --test test/integration/tutor-recovery-postgres.test.js
+      - name: AI 튜터 학습자 프로필 집계·개인화 전달 (BE-04, 실제 PostgreSQL)
+        env:
+          LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local"}'
+        run: node --test test/integration/tutor-learner-profile-postgres.test.js
+      - name: AI 튜터 선수 관계·오개념 가설·최근 평가 전달 (BE-05, 실제 PostgreSQL)
+        env:
+          LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local"}'
+        run: node --test test/integration/tutor-concept-context-postgres.test.js
+      - name: AI 튜터 사용자 격리 (BE-06, PostgreSQL 및 FastAPI Mock)
+        env:
+          LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local"}'
+        run: node --test --test-concurrency=1 test/integration/tutor-user-isolation-postgres.test.js test/integration/tutor-metadata-postgres.test.js
+      - name: AI 튜터 Verified Context·취약도·개인화 조회 (#179, PostgreSQL)
+        env:
+          LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local","aiUsername":"ai_user","aiPassword":"ai_local"}'
+        run: node --test test/integration/tutor-p179-personalization-postgres.test.js
+      - name: AI 튜터 긴 대화 누적 요약 (P5, PostgreSQL)
+        env:
+          LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local"}'
+        run: node --test test/integration/tutor-conversation-summary-postgres.test.js
       - name: 판매 한벌옷 시드 2회 적용 (빈 PostgreSQL)
         env:
           PGPASSWORD: admin_ci

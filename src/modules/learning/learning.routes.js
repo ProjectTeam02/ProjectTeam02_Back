@@ -11,7 +11,6 @@ const service = require('./learning.service')();
 const controller = require('./learning.controller')(service);
 
 const router = express.Router();
-router.use(auth);
-router.get('/history', validate(schema.list), controller.history);
-router.get('/history/:recordType/:recordId', validate(schema.detail), controller.historyDetail);
+router.get('/history', auth, validate(schema.list), controller.history);
+router.get('/history/:recordType/:recordId', auth, validate(schema.detail), controller.historyDetail);
 module.exports = router;

@@ -112,3 +112,24 @@ test('대표 P0~P2 API의 Swagger 입력 위치와 필수 필드가 실제 DTO �
   }
   for (const current of [boss, bossStart, reviewItems, profile, purchase]) assert.ok(current.responses[403], '403 response is missing');
 });
+
+test('복습 시작 OpenAPI가 재개, 복구 및 새 응시 ID의 응답 계약을 설명한다', async t => {
+  const server = await listenTestServer(app);
+  t.after(async () => new Promise(resolve => server.close(resolve)));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api-docs.json`);
+  assert.equal(response.status, 200);
+  const spec = await response.json();
+
+  for (const path of ['/api/v1/reviews/attempts', '/api/v1/reviews/missions/{missionId}/attempts']) {
+    const start = operation(spec, 'POST', path);
+    assert.equal(start.requestBody, undefined);
+    assert.match(start.responses[200].description, /재개/);
+    assert.match(start.responses[201].description, /철회.*새 reviewAttemptId/);
+    assert.match(start.responses[409].description, /적격 문항.*ABANDONED/);
+    assert.match(start.responses[503].description, /DB/);
+    for (const code of [200, 201]) {
+      assert.equal(start.responses[code].content['application/json'].schema.properties.data.$ref,
+        '#/components/schemas/ReviewAttempt');
+    }
+  }
+});

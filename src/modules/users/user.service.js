@@ -3,12 +3,12 @@
  * 백엔드 작업: 유스케이스 흐름과 기존 정책을 유지
  * 주의: DB는 Repository, 외부 통신은 Client를 사용한다.
  */
-const { UserSetting } = require('@leren/database');
 const { AppDataSource } = require('../../config/database');
 const AppError = require('../../common/errors/AppError');
 const userRepository = require('./user.repository');
 const { formatMyPage } = require('./dto/userResponse.dto');
 const notificationSetting = require('../notifications/dto/notificationSetting.dto');
+const saveNotificationSettings = require('../notifications/notification-settings.repository');
 
 function service(dataSource = AppDataSource) {
   const repository = userRepository(dataSource);
@@ -20,11 +20,8 @@ function service(dataSource = AppDataSource) {
       return formatMyPage(result);
     },
     async updateNotifications(userId, learningOn) {
-      const repo = dataSource.getRepository(UserSetting);
-      let setting = await repo.findOneBy({ userId });
-      if (!setting) setting = repo.create({ userId });
-      setting.reminderEnabled = learningOn;
-      return notificationSetting.legacyResponse(await repo.save(setting));
+      return dataSource.transaction(async manager => notificationSetting.legacyResponse(
+        await saveNotificationSettings(manager, userId, { reminderEnabled: learningOn })));
     },
   };
 }

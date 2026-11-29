@@ -66,11 +66,13 @@ function service(dataSource = AppDataSource, kakaoClient = null) {
 
   return {
     async signup({ email, password, nickname }) {
+      if (await dataSource.manager.getRepository(User).findOneBy({ email })) throw AppError.conflict('이미 가입된 이메일입니다.');
+      const passwordHash = await hashPassword(password);
       try {
         return await transaction(async (manager) => {
           const userRepo = manager.getRepository(User);
           if (await userRepo.findOneBy({ email })) throw AppError.conflict('이미 가입된 이메일입니다.');
-          const user = await userRepo.save(userRepo.create({ email, nickname, passwordHash: hashPassword(password) }));
+          const user = await userRepo.save(userRepo.create({ email, nickname, passwordHash }));
           await ensureUserRows(manager, user);
           return loginResponse.session({ user, growth: await growthFor(user.userId, manager), issued: await issueTokens(user, 'EMAIL', manager) });
         });
@@ -81,11 +83,14 @@ function service(dataSource = AppDataSource, kakaoClient = null) {
       }
     },
     async login({ email, password }) {
+      const invalidCredentials = () => AppError.unauthorized('이메일 또는 비밀번호가 올바르지 않습니다.');
+      const snapshot = await dataSource.manager.getRepository(User).findOneBy({ email });
+      if (!snapshot?.passwordHash || !await verifyPassword(password, snapshot.passwordHash)) throw invalidCredentials();
       return transaction(async manager => {
         const userRepo = manager.getRepository(User);
-        // 비밀번호 확인과 세션 생성을 재설정과 직렬화한다.
+        // 잠금 밖에서 확인한 비밀번호가 그대로일 때만 세션을 발급한다.
         const user = await userRepo.findOne({ where: { email }, lock: { mode: 'for_no_key_update' } });
-        if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) throw AppError.unauthorized('이메일 또는 비밀번호가 올바르지 않습니다.');
+        if (user?.userId !== snapshot.userId || user.passwordHash !== snapshot.passwordHash) throw invalidCredentials();
         if (user.accountStatus !== 'ACTIVE') throw AppError.forbidden('정지된 계정입니다.');
         user.failedLoginCount = 0; user.lastLoginAt = new Date(); user.lastLoginMethod = 'EMAIL';
         await userRepo.save(user);

@@ -17,6 +17,7 @@
  *                  inputTokens·outputTokens·latencyMs ≥0 정수, cacheHit boolean, estimatedCost ≥0 (tutor.ai_requests)
  */
 const AppError = require('../../../common/errors/AppError');
+const metadataDto = require('./tutorMetadata.dto');
 
 const SOURCE_LIMITS = Object.freeze({ documentId: 255, documentVersion: 100, chunkId: 255, titleSnapshot: 500, conceptCode: 30 });
 const USAGE_LIMITS = Object.freeze({ modelId: 100, embeddingModelId: 100, retrievalStrategy: 50 });
@@ -85,21 +86,30 @@ function usage(value) {
   };
 }
 
-function parse(body, expectedRequestId) {
+function parse(body, expectedRequestId, metadataEnabled = false) {
   if (!body || typeof body !== 'object') throw invalid('body');
   if (body.requestId !== expectedRequestId) throw invalid('requestId');
   if (!GROUNDING.includes(body.groundingStatus)) throw invalid('groundingStatus');
   if (body.sources !== undefined && !Array.isArray(body.sources)) throw invalid('sources');
   const sources = (body.sources || []).map(source);
   if (new Set(sources.map(item => item.rank)).size !== sources.length) throw invalid('sources.rank');
+  // Validate every entry first. Retaining one row per document and chunk keeps every document subject to approval.
+  const seenSources = new Set();
+  const uniqueSources = sources.sort((a, b) => a.rank - b.rank).filter(item => {
+    const key = JSON.stringify([item.documentId, item.chunkId]);
+    if (seenSources.has(key)) return false;
+    seenSources.add(key);
+    return true;
+  });
   return {
     requestId: body.requestId,
     answer: text(body.answer, 'answer', Number.MAX_SAFE_INTEGER, { required: true }),
     rewrittenQuery: text(body.rewrittenQuery, 'rewrittenQuery', Number.MAX_SAFE_INTEGER),
     groundingStatus: body.groundingStatus,
     historyFromSeq: int(body.historyFromSeq, 'historyFromSeq', { min: 1 }),
-    sources,
+    sources: uniqueSources,
     usage: usage(body.usage),
+    ...(metadataEnabled ? { tutoringMeta: metadataDto.metadata(body.tutoringMeta), proposedAction: metadataDto.action(body.proposedAction) } : {}),
   };
 }
 

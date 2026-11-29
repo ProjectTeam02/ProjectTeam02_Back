@@ -11,6 +11,7 @@ const swaggerConfig = require('./config/swagger.config');
 const routes = require('./routes');
 const AppError = require('./common/errors/AppError');
 const errorMiddleware = require('./common/middleware/error.middleware');
+const requestId = require('./common/middleware/requestId.middleware');
 
 const app = express();
 
@@ -18,6 +19,7 @@ const swaggerSpec = swaggerJsdoc(swaggerConfig);
 
 // ALB 한 단계 뒤에서 실행되므로 X-Forwarded-For의 첫 번째 프록시만 신뢰합니다.
 app.set('trust proxy', 1);
+app.use(requestId);
 
 // 허용된 웹 출처에만 응답을 공개하며 기존 인증 검사는 유지합니다.
 app.use((req, res, next) => {
@@ -26,6 +28,7 @@ app.use((req, res, next) => {
   res.vary('Origin');
   if (!origin || !allowed.includes(origin)) return next();
   res.set('Access-Control-Allow-Origin', origin);
+  res.set('Access-Control-Expose-Headers', 'Retry-After, X-Request-Id');
   if (req.method !== 'OPTIONS') return next();
   const method = req.get('Access-Control-Request-Method');
   const headers = (req.get('Access-Control-Request-Headers') || '').split(',').map(v => v.trim().toLowerCase()).filter(Boolean);
