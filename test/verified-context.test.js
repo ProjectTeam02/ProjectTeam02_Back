@@ -15,15 +15,16 @@ const concept = {
   reviewed_at: '2026-11-23T00:00:00.000Z',
 };
 
-function managerFor({ sourceStatus = 'approved', licenseStatus = 'approved', prerequisiteStatus = 'APPROVED' } = {}) {
+function managerFor({ sourceStatus = 'approved', licenseStatus = 'approved', prerequisiteStatus = 'APPROVED', prerequisitePublished = true } = {}) {
   return {
     async query(sql) {
+      // 선수관계 SQL도 공개 여부 확인용으로 content.concepts를 참조하므로 먼저 분기한다
+      if (sql.includes('FROM content.concept_prerequisites')) {
+        return [{ concept_code: 'ECO-01', prerequisite_concept_code: 'ECO-00', review_status: prerequisiteStatus, reviewed_by: 'reviewer-1', reviewed_at: '2026-11-23T00:00:00.000Z', display_order: 1, prerequisite_published: prerequisitePublished }];
+      }
       if (sql.includes('FROM content.concepts')) return [concept];
       if (sql.includes('FROM ai.rag_documents')) {
         return [{ document_id: 'doc-1', version: 'v1', title: '한국은행 자료', review_status: sourceStatus, license_review_status: licenseStatus }];
-      }
-      if (sql.includes('FROM content.concept_prerequisites')) {
-        return [{ concept_code: 'ECO-01', prerequisite_concept_code: 'ECO-00', review_status: prerequisiteStatus, reviewed_by: 'reviewer-1', reviewed_at: '2026-11-23T00:00:00.000Z', display_order: 1 }];
       }
       throw new Error(`unexpected query: ${sql}`);
     },
@@ -54,6 +55,16 @@ test('pending prerequisite is excluded without blocking an otherwise verified co
     assert.deepEqual(result.prerequisiteConcepts, []);
     assert.deepEqual(result.blockingReasons, []);
   }
+});
+
+test('approved prerequisite whose concept is not published is excluded, concept stays VERIFIED', async () => {
+  const result = await verifiedContext(managerFor({ prerequisitePublished: false }), { conceptCode: 'ECO-01' });
+  assert.equal(result.verificationStatus, 'VERIFIED');
+  assert.deepEqual(result.prerequisiteConcepts, []);
+  let prerequisiteSql = '';
+  await verifiedContext({ async query(sql) { if (sql.includes('concept_prerequisites')) prerequisiteSql = sql; return managerFor().query(sql); } }, { conceptCode: 'ECO-01' });
+  assert.match(prerequisiteSql, /pc\.status = 'PUBLISHED'/);
+  assert.match(prerequisiteSql, /pt\.status = 'PUBLISHED'/);
 });
 
 test('source review and license column are both required (metadata_json is not trusted)', async () => {

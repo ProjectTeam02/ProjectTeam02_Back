@@ -89,7 +89,10 @@ test('a single wrong answer stays uncertain and does not pick a type-specific st
   const repeated = calculateWeakness({ totalAttempts: 4, wrongCount: 2, reassessmentCount: 1, lastStudiedAt: now }, now);
   assert.equal(strategyFor({ ...repeated, hypotheses: oneEvidence }), 'DIAGNOSTIC_CHECK_V1');
   assert.equal(strategyFor({ ...repeated, hypotheses: [{ hypothesisType: 'CAUSAL_ERROR', status: 'UNCONFIRMED', evidenceIds: ['s-1', 's-2'] }] }), 'CAUSAL_CHAIN_V1');
-  assert.equal(strategyFor({ ...repeated, hypotheses: [{ hypothesisType: 'RELATION_ERROR', status: 'CONFIRMED', evidenceIds: [] }] }), 'RELATION_COMPARISON_V1');
+  // CONFIRMED라도 본인 근거가 2건 미만이면(타인 제출이 걸러진 경우 등) 유형별 전략을 쓰지 않는다
+  assert.equal(strategyFor({ ...repeated, hypotheses: [{ hypothesisType: 'RELATION_ERROR', status: 'CONFIRMED', evidenceIds: [] }] }), 'DIAGNOSTIC_CHECK_V1');
+  assert.equal(strategyFor({ ...repeated, hypotheses: [{ hypothesisType: 'RELATION_ERROR', status: 'CONFIRMED', evidenceIds: ['s-1'] }] }), 'DIAGNOSTIC_CHECK_V1');
+  assert.equal(strategyFor({ ...repeated, hypotheses: [{ hypothesisType: 'RELATION_ERROR', status: 'CONFIRMED', evidenceIds: ['s-1', 's-2'] }] }), 'RELATION_COMPARISON_V1');
   assert.equal(strategyFor({ weaknessScore: 0.7, dataSufficiency: 'HIGH', hypotheses: [] }), 'FOUNDATION_EXPLANATION_V1');
   assert.equal(strategyFor({ weaknessScore: 0.2, dataSufficiency: 'HIGH', hypotheses: [] }), 'APPLICATION_STEPWISE_V1');
   assert.equal(strategyFor({ weaknessScore: null, dataSufficiency: 'NONE', hypotheses: [] }), 'DIAGNOSTIC_CHECK_V1');
@@ -192,6 +195,13 @@ test('tutor personalization query rejects unknown fields (no userId override) an
     personalizedContext: { learnerProfile: { conceptCode: 'ECO-RATE', weaknessScore: 0.8 } },
   });
   assert.equal(body.personalizedContext.learnerProfile.weaknessScore, 0.8);
+});
+
+test('reassessment candidates require a playable question (4 choices, 1 answer, published topic)', () => {
+  const sql = personalizationRepository.REASSESSMENT_CANDIDATES_SQL;
+  assert.match(sql, /t\.status = 'PUBLISHED'/);
+  assert.match(sql, /question_choices ch WHERE ch\.question_id = q\.question_id\) = 4/);
+  assert.match(sql, /ch\.is_correct\) = 1/);
 });
 
 test('learning signal query is explicitly scoped to the authenticated user', async () => {

@@ -60,6 +60,16 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
   const verifiedContextEnabled = options.verifiedContextEnabled ?? env.tutorVerifiedContextEnabled;
   const summaryEnabled = options.summaryEnabled ?? env.tutorSummaryEnabled;
 
+  async function promptSummaryId(conversation) {
+    if (!summaryEnabled) return null;
+    try {
+      return await conversationSummary.summaryIdFor(dataSource.manager, conversation);
+    } catch (error) {
+      console.warn(`[tutor] 요약 ID 조회 생략 (${error.code || error.name})`);
+      return null;
+    }
+  }
+
   // P5 긴 대화 누적 요약: 답변 저장 뒤 별도 트랜잭션. 실패해도 답변은 성공 (다음 요청에서 다시 시도)
   async function refreshSummary(conversationId, requestId) {
     if (!summaryEnabled) return;
@@ -241,6 +251,9 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
       try {
         const answer = aiResponseDto.parse(await aiClient.answer(aiRequest), requestId, metadataEnabled);
         const completedAt = new Date();
+        // 프롬프트에 넣은 요약 ID는 답변 저장 트랜잭션 밖에서 미리 조회한다.
+        // 트랜잭션 안에서 쿼리가 실패하면 PostgreSQL이 트랜잭션 전체를 중단해 답변까지 실패하므로, 실패 시 null로 기록한다.
+        const summaryId = await promptSummaryId(conversation);
         // (3) 한 트랜잭션: 답변·근거·요청 기록·대화방 시각 저장
         await dataSource.transaction(async (manager) => {
           await advisoryLock(manager, lockKey);
@@ -250,7 +263,6 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
           await assertApprovedTutorSources(manager, answer.sources);
           if (metadataEnabled) await recommendation.validate(manager, userId, aiRequest, answer);
           const messages = repoFor(AiMessage, manager);
-          const summaryId = summaryEnabled ? await conversationSummary.summaryIdFor(manager, conversation) : null;
           const answerPatch = { summaryId, content: answer.answer, rewrittenQuery: answer.rewrittenQuery || null, historyFromSeq: answer.historyFromSeq || null, groundingStatus: answer.groundingStatus || null, status: 'COMPLETED', completedAt,
             ...(metadataEnabled ? { tutoringMeta: answer.tutoringMeta, proposedAction: answer.proposedAction } : {}) };
           await messages.update({ messageId: assistantMessage.messageId }, answerPatch);
