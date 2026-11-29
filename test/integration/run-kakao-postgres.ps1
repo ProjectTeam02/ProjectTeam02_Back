@@ -22,7 +22,7 @@ try {
   @{ name=$fixtureName;host='127.0.0.1';port=$port;database='leren_kakao_it';password=$fixturePassword } | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding utf8
   $ready = $false
   for ($probe=0; $probe -lt 50; $probe++) {
-    & docker exec $fixtureName pg_isready -U postgres -d leren_kakao_it *> $null
+    & docker exec $fixtureName pg_isready -h 127.0.0.1 -U postgres -d leren_kakao_it *> $null
     if ($LASTEXITCODE -eq 0) { $ready=$true; break }
     Start-Sleep -Milliseconds 200
   }

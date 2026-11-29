@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
+const { readFile } = require('node:fs/promises');
 const path = require('node:path');
 
 const config = process.env.LEREN_ECONOMY_PG_TEST_CONFIG;
@@ -36,8 +37,16 @@ test('economy content API against isolated PostgreSQL', { skip: !config, timeout
   await db.initialize();
   assert.equal((await db.query('SELECT current_database() AS name'))[0].name, 'leren_economy_it');
   assert.equal((await db.query("SELECT to_regclass('content.topics') AS existing"))[0].existing, null);
-  await db.query('CREATE SCHEMA app');
+  await db.query(await readFile(path.resolve(__dirname, '../../database/sql/init/01_app_schema.sql'), 'utf8'));
+  await db.destroy();
+  db.setOptions({ username: 'migrator', password: 'migrator_local' });
+  await db.initialize();
   await db.runMigrations();
+  await db.destroy();
+  db.setOptions({ username: 'app_user', password: 'app_local', migrations: [] });
+  await db.initialize();
+  const [runtimeRole] = await db.query('SELECT current_user AS name, rolsuper FROM pg_roles WHERE rolname = current_user');
+  assert.deepEqual(runtimeRole, { name: 'app_user', rolsuper: false });
   env.jwtAccessSecret = randomBytes(32).toString('hex');
 
   const save = (entity, data) => db.getRepository(entity).save(data);

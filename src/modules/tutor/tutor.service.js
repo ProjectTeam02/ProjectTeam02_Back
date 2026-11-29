@@ -4,7 +4,7 @@
  * 주의: DB는 Repository, 외부 통신은 Client를 사용한다.
  */
 const crypto = require('node:crypto');
-const { In } = require('typeorm');
+const { In, Raw } = require('typeorm');
 const { AiConversation, AiMessage, AiMessageSource, AiRequest, LearningAttempt } = require('@leren/database');
 const { AppDataSource } = require('../../config/database');
 const AppError = require('../../common/errors/AppError');
@@ -41,6 +41,10 @@ function uniqueViolation(error) {
   return code === '23505' ? (error?.driverError?.constraint ?? error?.constraint ?? null) : null;
 }
 
+// Cover both timeout defaults during a rolling deploy and allow time to settle the DB transaction.
+const ROLLING_FASTAPI_TIMEOUT_MS = 50_000;
+const SETTLEMENT_GRACE_MS = 30_000;
+
 // options.personalization: { build(userId, input, manager) → PersonalizedTutorContext | null }
 //   기본값은 학습 기록 기반 provider (personalization/index.js). null을 넘기면 개인화 정보를 만들지 않는다
 // options.personalizationEnabled: 기본값은 환경변수 TUTOR_PERSONALIZATION_ENABLED (꺼져 있으면 개인화 정보를 만들지도 보내지도 않음)
@@ -76,6 +80,20 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
     }
   }
 
+  // #179 개념이 지정된 질문은 Backend가 승인 근거 경계(verifiedContext)를 만들어 보낸다.
+  // 승인되지 않은 개념·출처·라이선스는 BLOCKED로 보내고 AI가 Fail-Closed 한다. 조회 실패 시에도 BLOCKED로 보낸다.
+  async function verifiedContextFor(context) {
+    const conceptId = context?.conceptId || null;
+    const conceptCode = context?.conceptCode || null;
+    if (!verifiedContextEnabled || (!conceptId && !conceptCode)) return null;
+    try {
+      return await verifiedContextRepository.verifiedContext(dataSource.manager, { conceptId, conceptCode });
+    } catch (error) {
+      console.warn(`[tutor] verifiedContext 조회 실패 (${error.code || error.name})`);
+      return { verificationStatus: 'BLOCKED', conceptCode: conceptCode || 'UNKNOWN', blockingReasons: ['VERIFIED_CONTEXT_UNAVAILABLE'] };
+    }
+  }
+
   async function ownedConversation(userId, conversationId, manager = dataSource.manager) {
     const conversation = await repoFor(AiConversation, manager).findOneBy({ conversationId, userId });
     if (!conversation) throw AppError.notFound('대화방을 찾을 수 없습니다.');
@@ -90,11 +108,43 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
     return byMessage;
   }
 
+  async function failReservation(manager, reservation, errorCode) {
+    const result = await repoFor(AiRequest, manager).update(reservation,
+      { status: 'FAILED', errorCode, completedAt: new Date() });
+    if (result.affected !== 1) return;
+    await repoFor(AiMessage, manager).update({
+      conversationId: reservation.conversationId, requestId: reservation.requestId, status: 'PENDING',
+    }, { status: 'FAILED', errorCode });
+  }
+
+  async function recoverStaleReservation(manager, userId, conversationId) {
+    const pending = await repoFor(AiMessage, manager).findOneBy({ conversationId, role: 'ASSISTANT', status: 'PENDING' });
+    if (!pending?.requestId) return;
+    const staleAfterMs = Math.max(ROLLING_FASTAPI_TIMEOUT_MS, env.fastapiTimeoutMs || 0) + SETTLEMENT_GRACE_MS;
+    await failReservation(manager, {
+      requestId: pending.requestId, userId, conversationId, requestType: 'TUTOR', status: 'RESERVED',
+      reservedAt: Raw(column => `${column} < clock_timestamp() - CAST(:staleAfterMs AS double precision) * INTERVAL '1 millisecond'`, { staleAfterMs }),
+    }, 'TUTOR_REQUEST_STALE');
+  }
+
   return {
     async createConversation(userId, input) {
       const repo = repoFor(AiConversation);
       const conversation = repo.create({ userId, entryPoint: input.entryPoint || null, contextTopicId: input.contextTopicId || null, contextStageId: input.contextStageId || null, contextConceptId: input.contextConceptId || null });
-      return conversationDto.conversation(await repo.save(conversation));
+      try {
+        return conversationDto.conversation(await repo.save(conversation));
+      } catch (error) {
+        const contextByConstraint = {
+          ai_conversations_context_topic_id_fkey: 'contextTopicId',
+          ai_conversations_context_stage_id_fkey: 'contextStageId',
+          ai_conversations_context_concept_id_fkey: 'contextConceptId',
+        };
+        const field = Object.hasOwn(contextByConstraint, error.driverError?.constraint) && contextByConstraint[error.driverError.constraint];
+        if (error.driverError?.code === '23503' && field) {
+          throw AppError.validation(`${field}에 해당하는 학습 콘텐츠를 찾을 수 없습니다.`);
+        }
+        throw error;
+      }
     },
     async listConversations(userId, { skip, take, page, pageSize }) {
       const repo = repoFor(AiConversation);
@@ -126,35 +176,46 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
         );
       }
       const clientMessageId = input.clientMessageId || idempotencyKey || null;
-      const messageRepo = repoFor(AiMessage);
-      if (clientMessageId) {
-        const previous = await messageRepo.findOneBy({ conversationId: conversation.conversationId, clientMessageId });
-        if (previous) {
-          if (previous.content !== input.question) throw AppError.conflict('Idempotency-Key가 다른 질문에 이미 사용되었습니다.');
-          const assistant = await messageRepo.findOneBy({ conversationId: conversation.conversationId, parentMessageId: previous.messageId, role: 'ASSISTANT' });
-          if (assistant?.status === 'COMPLETED') {
-            const sources = await sourcesFor([assistant], dataSource.manager);
-            return messageDto.sendResult({ userMessage: previous, assistantMessage: assistant, assistantSources: sources.get(assistant.messageId) || [], duplicate: true, metadataEnabled });
-          }
-          if (previous.status === 'FAILED' || assistant?.status === 'FAILED') {
-            throw AppError.conflict('이전 요청이 실패했습니다. 새 clientMessageId로 다시 요청해 주세요.');
-          }
-          throw AppError.conflict('동일한 요청이 이미 처리 중입니다.');
+      const conversationId = conversation.conversationId;
+      const lockKey = `tutor:conversation:${conversationId}`;
+      // Commit recovery before rejecting a duplicate or opening a new quota transaction.
+      const replay = await dataSource.transaction(async (manager) => {
+        await advisoryLock(manager, lockKey);
+        await recoverStaleReservation(manager, userId, conversationId);
+        if (!clientMessageId) return null;
+        const messages = repoFor(AiMessage, manager);
+        const previous = await messages.findOneBy({ conversationId, clientMessageId });
+        if (!previous) return null;
+        const assistant = await messages.findOneBy({ conversationId, parentMessageId: previous.messageId, role: 'ASSISTANT' });
+        return { previous, assistant };
+      });
+      if (replay) {
+        const { previous, assistant } = replay;
+        if (previous.content !== input.question) throw AppError.conflict('Idempotency-Key가 다른 질문에 이미 사용되었습니다.');
+        if (assistant?.status === 'COMPLETED') {
+          const sources = await sourcesFor([assistant], dataSource.manager);
+          return messageDto.sendResult({ userMessage: previous, assistantMessage: assistant, assistantSources: sources.get(assistant.messageId) || [], duplicate: true, metadataEnabled });
         }
+        if (previous.status === 'FAILED' || assistant?.status === 'FAILED') {
+          throw AppError.conflict('이전 요청이 실패했습니다. 새 clientMessageId로 다시 요청해 주세요.');
+        }
+        throw AppError.conflict('동일한 요청이 이미 처리 중입니다.');
       }
 
       // #99 (1) 한 트랜잭션: 한도 예약 + USER 메시지 + ASSISTANT PENDING 행
       //   같은 대화방 요청은 잠금으로 순서대로 처리하고, 이미 답변 생성 중이면 uq_ai_messages_one_pending_answer로 409
       const requestId = crypto.randomUUID();
+      const reservation = { requestId, userId, conversationId, requestType: 'TUTOR', status: 'RESERVED' };
       const personalizedContext = await personalizedContextFor(userId, input);
+      const verifiedContext = await verifiedContextFor(input.context);
       const recommendationContext = metadataEnabled
         ? await recommendation.prepare(dataSource.manager, userId, input.context, personalizedContext) : null;
       const aiInput = recommendationContext ? { ...input, context: recommendationContext.context } : input;
       let quotaResult, aiRequest, userMessage, assistantMessage;
       try {
         await dataSource.transaction(async (manager) => {
-          await advisoryLock(manager, `tutor:conversation:${conversation.conversationId}`);
-          quotaResult = await quota.reserve(userId, { requestId, userId, conversationId: conversation.conversationId, requestType: 'TUTOR', status: 'RESERVED', modelTier: input.modelTier, idempotencyKey: clientMessageId ? tutorKey(conversation.conversationId, clientMessageId) : null }, manager);
+          await advisoryLock(manager, lockKey);
+          quotaResult = await quota.reserve(userId, { ...reservation, modelTier: input.modelTier, idempotencyKey: clientMessageId ? tutorKey(conversationId, clientMessageId) : null }, manager);
           const messages = repoFor(AiMessage, manager);
           const [last] = await messages.find({ where: { conversationId: conversation.conversationId }, order: { sequenceNo: 'DESC' }, take: 1 });
           const sequenceNo = last ? last.sequenceNo + 1 : 1;
@@ -162,6 +223,7 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
           const historyRows = (await messages.find({ where: { conversationId: conversation.conversationId, status: 'COMPLETED' }, order: { sequenceNo: 'DESC' }, take: aiRequestDto.MAX_HISTORY })).reverse();
           aiRequest = aiRequestDto.build({ requestId, conversation, userId, input: aiInput, historyRows,
             personalizedContext: recommendationContext ? recommendationContext.personalizedContext : personalizedContext,
+            verifiedContext,
             eligibleQuestionCandidates: recommendationContext?.candidates });
           userMessage = await messages.save(messages.create({ conversationId: conversation.conversationId, sequenceNo, role: 'USER', content: input.question, clientMessageId, requestId, status: 'PENDING', contextStageId: aiInput.context?.stageId || null, contextConceptId: input.context?.conceptId || null }));
           assistantMessage = await messages.save(messages.create({ conversationId: conversation.conversationId, parentMessageId: userMessage.messageId, sequenceNo: sequenceNo + 1, role: 'ASSISTANT', content: '', requestId, status: 'PENDING' }));
@@ -177,6 +239,10 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
         const completedAt = new Date();
         // (3) 한 트랜잭션: 답변·근거·요청 기록·대화방 시각 저장
         await dataSource.transaction(async (manager) => {
+          await advisoryLock(manager, lockKey);
+          const { usage } = answer;
+          const result = await repoFor(AiRequest, manager).update(reservation, { status: 'SUCCEEDED', modelId: usage.modelId, embeddingModelId: usage.embeddingModelId, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, latencyMs: usage.latencyMs, cacheHit: usage.cacheHit, retrievalStrategy: usage.retrievalStrategy, estimatedCost: usage.estimatedCost == null ? null : String(usage.estimatedCost), currency: usage.currency, completedAt });
+          if (result.affected !== 1) throw AppError.unavailable('튜터 요청이 이미 종료되었습니다.');
           await assertApprovedTutorSources(manager, answer.sources);
           if (metadataEnabled) await recommendation.validate(manager, userId, aiRequest, answer);
           const messages = repoFor(AiMessage, manager);
@@ -191,8 +257,6 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
           }
           await messages.update({ messageId: userMessage.messageId }, { status: 'COMPLETED', completedAt });
           Object.assign(userMessage, { status: 'COMPLETED', completedAt });
-          const { usage } = answer;
-          await repoFor(AiRequest, manager).update({ requestId }, { status: 'SUCCEEDED', modelId: usage.modelId, embeddingModelId: usage.embeddingModelId, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, latencyMs: usage.latencyMs, cacheHit: usage.cacheHit, retrievalStrategy: usage.retrievalStrategy, estimatedCost: usage.estimatedCost == null ? null : String(usage.estimatedCost), currency: usage.currency, completedAt });
           await repoFor(AiConversation, manager).update({ conversationId: conversation.conversationId }, { updatedAt: completedAt });
         });
         await refreshSummary(conversation.conversationId, requestId);
@@ -201,13 +265,32 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
         // (4) 실패: 두 메시지 FAILED, 요청 기록 FAILED (실패 요청은 일일 한도에서 빠진다)
         const errorCode = error.code || 'AI_UNAVAILABLE';
         await dataSource.transaction(async (manager) => {
-          await repoFor(AiMessage, manager).update({ messageId: In([userMessage.messageId, assistantMessage.messageId]) }, { status: 'FAILED', errorCode });
-          await repoFor(AiRequest, manager).update({ requestId }, { status: 'FAILED', errorCode, completedAt: new Date() });
+          await advisoryLock(manager, lockKey);
+          await failReservation(manager, reservation, errorCode);
         }).catch(() => {});
         throw error;
       }
     },
     usage: async (userId) => messageDto.usage(await quota.usage(userId)),
+    // #179 로그인한 본인의 개인화 Context·취약도 추천·승인 재평가 후보 조회 (다른 사용자 지정 불가)
+    async personalization(userId, query = {}) {
+      const manager = dataSource.manager;
+      const input = { context: { conceptCode: query.conceptCode || null, conceptId: query.conceptId || null, stageId: query.stageId || null } };
+      await assertKnownConcepts(manager, input);
+      const verifiedContext = await verifiedContextFor(input.context);
+      const personalizedContext = personalization
+        ? personalizedDto.normalize(await personalization.build(userId, input, manager)) : null;
+      const conceptCode = personalizedContext?.learnerProfile?.conceptCode || verifiedContext?.conceptCode || query.conceptCode || null;
+      const candidates = conceptCode && conceptCode !== 'UNKNOWN'
+        ? await personalizationRepository.reassessmentCandidates(manager, userId, conceptCode) : [];
+      const weakness = (await personalizationSignals.learnerWeakness(manager, userId)).get(conceptCode) || null;
+      return {
+        verificationStatus: verifiedContext?.verificationStatus || null,
+        personalizedContext,
+        recommendation: personalizationSignals.recommendationFor(conceptCode, weakness, candidates.length),
+        reassessmentQuestions: personalizationSignals.reassessmentQuestions(candidates),
+      };
+    },
   };
 }
 

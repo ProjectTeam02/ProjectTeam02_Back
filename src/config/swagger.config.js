@@ -215,3 +215,14 @@ for (const [path, operations] of Object.entries(extendedApi.paths)) {
 }
 Object.assign(module.exports.definition.components.schemas, tutor.schemas);
 Object.assign(module.exports.definition.paths, tutor.paths);
+
+const authRateLimited = {
+  ...errorResponse,
+  description: '인증 요청 제한을 활성화한 경우 한도 초과',
+  headers: { 'Retry-After': { schema: { type: 'integer', minimum: 1 }, description: '다시 시도하기까지의 초' } },
+};
+for (const path of ['signup', 'login', 'refresh', 'password-reset/request', 'password-reset/confirm',
+  'kakao', 'kakao/start', 'kakao/exchange']) {
+  module.exports.definition.paths['/api/v1/auth/' + path].post.responses[429] = authRateLimited;
+}
+module.exports.definition.paths['/api/v1/auth/kakao/callback'].get.responses[429] = authRateLimited;

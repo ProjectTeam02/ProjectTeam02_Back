@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | Auth | POST | `/api/v1/auth/signup`, `/login`, `/refresh`, `/logout`, `/kakao` |
 | Users | GET/PATCH | `/api/v1/users/me`, `/api/v1/users/me/notifications` |
-| Tutor | GET/POST | `/api/v1/tutor/conversations`, `/api/v1/tutor/messages`, `/api/v1/tutor/usage` |
+| Tutor | GET/POST | `/api/v1/tutor/conversations`, `/api/v1/tutor/messages`, `/api/v1/tutor/usage`, `/api/v1/tutor/personalization` |
 | Quiz | GET/POST | `/api/v1/quizzes/generate`, `/api/v1/quizzes/{id}/submit` |
 | Health | GET | `/health`, `/api/v1/health/ready`, `/api/v1/health/dependencies` |
 
@@ -45,7 +45,9 @@ x-internal-api-key: <FASTAPI_INTERNAL_TOKEN>
   "summary": null,
   "summaryUntilSeq": null,
   "context": {},
-  "knowledgeScope": {}
+  "knowledgeScope": {},
+  "personalizedContext": {},
+  "verifiedContext": {}
 }
 ```
 

@@ -52,7 +52,11 @@ function fakeDataSource({
         const found = sortRows(rows.filter(row => matches(row, where)), order);
         return [found.slice(skip, skip + take), found.length];
       },
-      async update(where, patch) { rows.filter(row => matches(row, where)).forEach(row => Object.assign(row, patch)); },
+      async update(where, patch) {
+        const found = rows.filter(row => matches(row, where));
+        found.forEach(row => Object.assign(row, patch));
+        return { affected: found.length };
+      },
       count: async ({ where }) => rows.filter(row => row.userId === where.userId).length,
     };
   };

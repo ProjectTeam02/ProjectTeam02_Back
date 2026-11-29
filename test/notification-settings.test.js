@@ -25,11 +25,11 @@ test.beforeEach(async () => {
     assert.equal(entity, UserSetting, 'notification APIs must touch only user_settings');
     const find = where => structuredClone(settings.find(row => row.userId === where.userId) ?? null);
     return {
-      findOne: async ({ where }) => find(where),
       findOneBy: async where => find(where),
-      // DB 기본값을 흉내 낸다 (reminder_enabled false, timezone Asia/Seoul)
-      create: data => ({ reminderEnabled: false, reminderTime: null, timezone: 'Asia/Seoul', goalCount: 3, ...data }),
-      save: async row => {
+      findOneByOrFail: async where => find(where),
+      upsert: async patch => {
+        const original = find({ userId: patch.userId }) ?? { reminderEnabled: false, reminderTime: null, timezone: 'Asia/Seoul', goalCount: 3 };
+        const row = { ...original, ...patch };
         const saved = { ...row, createdAt: row.createdAt ?? new Date('2026-11-01T00:00:00Z'), updatedAt: new Date('2026-11-15T00:00:00Z') };
         const index = settings.findIndex(item => item.userId === row.userId);
         if (index >= 0) settings[index] = structuredClone(saved); else settings.push(structuredClone(saved));

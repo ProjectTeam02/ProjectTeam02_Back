@@ -62,16 +62,17 @@ function service(dataSource = AppDataSource) {
 
     async confirm(raw, newPassword) {
       const tokenHash = hashToken(raw);
+      const candidate = await resetTokens(dataSource.manager).byHash(tokenHash);
+      if (!candidate || candidate.usedAt || candidate.expiresAt <= new Date() || candidate.sendCount < 1) throw rejected();
+      const passwordHash = await hashPassword(newPassword);
       return dataSource.transaction(async manager => {
         const tokens = resetTokens(manager);
-        const candidate = await tokens.byHash(tokenHash);
-        if (!candidate) throw rejected();
         // 토큰 상태를 다시 읽기 전에 로그인·Refresh와 같은 순서로 사용자 행을 잠근다.
         const user = await lockUser(manager, { userId: candidate.userId });
         const row = await tokens.byId(candidate.userId, candidate.tokenId);
         const now = new Date();
         if (!row || !eligible(user, row.targetEmail) || row.usedAt || row.expiresAt <= now || row.sendCount < 1) throw rejected();
-        await manager.getRepository(User).update({ userId: user.userId }, { passwordHash: hashPassword(newPassword), passwordChangedAt: now });
+        await manager.getRepository(User).update({ userId: user.userId }, { passwordHash, passwordChangedAt: now });
         await tokens.revokeAll(user.userId, now);
         await sessions.revokeAll(user.userId, manager, 'SECURITY');
         return { reset: true };

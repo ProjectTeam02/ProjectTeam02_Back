@@ -101,6 +101,7 @@ Repository / Client → PostgreSQL / FastAPI / Kakao
 - `GET /api/v1/tutor/conversations/:id/messages`
 - `POST /api/v1/tutor/messages`
 - `GET /api/v1/tutor/usage`
+- `GET /api/v1/tutor/personalization`
 
 ### Quizzes
 
@@ -118,6 +119,12 @@ Repository / Client → PostgreSQL / FastAPI / Kakao
 ## FastAPI 및 Kakao 연동
 
 AI Tutor 요청은 Node.js가 인증·대화 저장·사용량을 관리하고 `src/clients/fastapi.client.js`를 통해 FastAPI의 `POST /internal/v1/tutor/answer`로 전달합니다. URL·내부 인증 토큰·Timeout은 환경변수로 관리합니다.
+
+`/tutor/personalization`은 사용자 소유의 학습·복습 제출 기록에서 취약도를
+계산하고, 미확정 오개념 가설·교수 전략·승인된 재평가 문항 후보를 반환합니다.
+취약도는 `0.40*errorRate + 0.25*repeatError + 0.20*reassessmentFailure +
+0.15*recencyRisk`로 계산하며, 오답 1건만으로 오개념을 확정하지 않습니다.
+재평가 답안은 기존 복습 API가 저장하고 다음 요청에서 다시 계산합니다.
 
 Kakao OAuth 통신은 `src/clients/kakao.client.js`에서 담당하며, OAuth 토큰과 Secret을 코드나 로그에 남기지 않습니다.
 
@@ -156,3 +163,19 @@ npm run db:test
 `npm test`는 database workspace를 먼저 빌드한 뒤 API 테스트를 실행합니다. DB·FastAPI에 연결할 수 없는 환경에서는 해당 검증을 미검증으로 기록합니다.
 
 DB 스키마 변경과 운영 데이터 수정은 임의로 수행하지 말고 기존 마이그레이션 및 팀 DB 변경 절차를 따릅니다.
+
+### AI 튜터 멀티턴 E2E 리허설
+
+공개 API만 사용해 대화방 생성 → 질문 N턴 → 메시지 재조회 → (선택) 다른 사용자 접근 차단을 확인한다.
+로컬·staging·운영에 같은 스크립트를 쓰고, 결과에는 실행 환경을 `--label`로 남긴다.
+
+```bash
+TUTOR_E2E_TOKEN=<학습자 액세스 토큰> TUTOR_E2E_OTHER_TOKEN=<다른 사용자 토큰> \
+  node scripts/e2e/tutor-multiturn-rehearsal.js --base-url https://<host> \
+  --concept-code ECO_001 --turns 5,10,20 --label staging > tutor-e2e.json
+```
+
+- 출력: 시나리오별 HTTP 상태, `groundingStatus` 분포, 출처 문서, 클라이언트 지연 p50/p95, 저장된 메시지 수, 타인 접근 HTTP 코드(404/403이어야 함). 답변 본문은 출력하지 않는다.
+- 일일 AI 한도(`AI_DAILY_LIMIT`)를 턴 수만큼 소모한다. 5+10+20턴은 35회.
+- 출처 버전·청크 trace는 공개 응답에 없으므로 `tutor.ai_message_sources`와 AI `tutor_latency` 로그로 확인한다.
+- 미승인 개념 코드로 실행하면 Fail-Closed(`INSUFFICIENT`, 출처 0건)를 확인할 수 있다.

@@ -69,9 +69,9 @@ const reviewTimestamp = { type: 'string', format: 'date-time' };
 const reviewCount = { type: 'integer', minimum: 0 };
 const reviewStartResponses = {
   200: reviewResponse('진행 중 응시 재개. 저장한 문항·보기 순서와 기존 답안 유지', reviewRef('ReviewAttempt')),
-  201: reviewResponse('새 복습 응시 생성', reviewRef('ReviewAttempt')),
-  404: { ...error, description: '본인 임무 또는 저장된 공개 문항을 찾을 수 없음' },
-  503: { ...error, description: '공개 문항 또는 저장된 보기의 구성이 올바르지 않음, 또는 서비스 사용 불가' },
+  201: reviewResponse('새 복습 응시 생성. 공개 철회 또는 저장된 보기 불일치로 기존 응시를 종료한 경우 새 reviewAttemptId와 슬롯을 반환', reviewRef('ReviewAttempt')),
+  404: { ...error, description: '본인 임무를 찾을 수 없거나 응시 생성 중 선택된 문항의 공개가 철회됨' },
+  503: { ...error, description: '새 문항의 보기 구성이 올바르지 않거나 DB 등 서비스를 사용할 수 없음' },
 };
 
 module.exports = {
@@ -195,23 +195,23 @@ module.exports = {
     '/api/v1/reviews/attempts': {
       post: {
         ...only(secure('복습 노트에서 바로 복습 시작', [], undefined, {
-          ...reviewStartResponses, 409: { ...error, description: '복습할 공개 문항이 없음' },
+          ...reviewStartResponses, 409: { ...error, description: '복습할 적격 문항이 없음. 종료한 기존 고착 응시는 ABANDONED로 유지' },
         }), [200, 201, 401, 404, 409, 422, 503]),
-        description: '사용자의 진행 중인 직접 복습 응시가 있으면 재개합니다. 신규 응시는 오답·북마크의 PUBLISHED 문항을 최대 5개 선택합니다. 요청 본문과 query는 필요하지 않습니다.',
+        description: '정상 진행 중인 직접 복습 응시는 200으로 재개합니다. 공개 철회나 보기 불일치로 고착된 응시는 ABANDONED로 종료합니다. 신규 응시는 오답·북마크의 PUBLISHED 문항을 최대 5개 선택합니다. 요청 본문과 query는 필요하지 않습니다.',
       },
     },
     '/api/v1/reviews/missions/{missionId}': { get: secure('복습 임무 상세', [uuid('missionId')]) },
     '/api/v1/reviews/missions/{missionId}/attempts': { post: {
       ...only(secure('복습 임무 응시 시작', [uuid('missionId')], undefined, {
-        ...reviewStartResponses, 409: { ...error, description: '예정일 전, 완료된 임무 또는 복습할 공개 문항이 없음' },
+        ...reviewStartResponses, 409: { ...error, description: '예정일 전, 완료된 임무 또는 복습할 적격 문항이 없음. 종료한 기존 고착 응시는 ABANDONED로 유지' },
       }), [200, 201, 401, 404, 409, 422, 503]),
-      description: '서울 날짜로 예정일 당일부터 시작할 수 있습니다. 같은 임무의 진행 중 응시가 있으면 재개합니다. 완료된 자동 복습 임무는 다시 시작할 수 없습니다.',
+      description: '서울 날짜로 예정일 당일부터 시작할 수 있습니다. 정상 응시는 200으로 재개합니다. 공개 철회나 보기 불일치로 고착된 응시는 ABANDONED로 종료하며, 새 응시에 기존 임무 ID·예정일·목표 문항 수를 사용합니다. 완료된 자동 복습 임무는 다시 시작할 수 없습니다.',
     } },
     '/api/v1/review-attempts/{reviewAttemptId}': { get: {
       ...only(secure('복습 응시 상세', [uuid('reviewAttemptId')], undefined, {
         200: reviewResponse('저장된 문항·보기 및 슬롯별 제출 상태', reviewRef('ReviewAttempt')),
       }), [200, 401, 404, 422, 503]),
-      description: '본인의 응시만 조회됩니다. 이 응시에 공개가 철회된 문항이 있으면 404, 저장된 보기 구성이 유효하지 않으면 503입니다.',
+      description: '본인의 응시만 조회됩니다. 공개가 철회된 문항이 있으면 404, 저장된 보기 구성이 유효하지 않으면 503입니다. 이 경우 같은 직접 복습 또는 임무 시작 경로를 다시 호출해 새 응시를 받을 수 있습니다.',
     } },
     '/api/v1/review-attempts/{reviewAttemptId}/answers': { post: {
       ...only(secure('복습 답안 제출', [uuid('reviewAttemptId')], body({
@@ -224,7 +224,10 @@ module.exports = {
       put: { ...secure('문항 북마크 등록', [uuid('questionId')]), description: 'PUBLISHED 문항만 북마크할 수 있습니다. 문항의 정오답과 관계없이 등록할 수 있습니다.' },
       delete: { ...secure('문항 북마크 해제', [uuid('questionId')]), description: '북마크 표시를 해제하며 오답 이력은 보존합니다.' },
     },
-    '/api/v1/statistics/overall': { get: secure('전체 학습 통계', [query('from', { type: 'string', format: 'date' }), query('to', { type: 'string', format: 'date' })]) },
+    '/api/v1/statistics/overall': { get: secure('전체 학습 통계', [
+      { ...query('from', { type: 'string', format: 'date' }), description: 'Asia/Seoul 기준 시작일 (포함)' },
+      { ...query('to', { type: 'string', format: 'date' }), description: 'Asia/Seoul 기준 종료일 (포함)' },
+    ]) },
     '/api/v1/statistics/concepts': { get: {
       ...secure('개념별 학습 통계', [query('sort', { type: 'string', enum: ['title', 'accuracy', 'attempts'] }), query('limit', { type: 'integer', minimum: 1, maximum: 100 }), query('topicId', { type: 'string', format: 'uuid' })],
         undefined, { 200: { description: '본인 개념별 통계', content: { 'application/json': { schema: { $ref: '#/components/schemas/ConceptStatisticsResponse' } } } } }),

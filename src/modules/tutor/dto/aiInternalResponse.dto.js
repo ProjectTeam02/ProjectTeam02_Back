@@ -93,13 +93,21 @@ function parse(body, expectedRequestId, metadataEnabled = false) {
   if (body.sources !== undefined && !Array.isArray(body.sources)) throw invalid('sources');
   const sources = (body.sources || []).map(source);
   if (new Set(sources.map(item => item.rank)).size !== sources.length) throw invalid('sources.rank');
+  // Validate every entry first. Retaining one row per document and chunk keeps every document subject to approval.
+  const seenSources = new Set();
+  const uniqueSources = sources.sort((a, b) => a.rank - b.rank).filter(item => {
+    const key = JSON.stringify([item.documentId, item.chunkId]);
+    if (seenSources.has(key)) return false;
+    seenSources.add(key);
+    return true;
+  });
   return {
     requestId: body.requestId,
     answer: text(body.answer, 'answer', Number.MAX_SAFE_INTEGER, { required: true }),
     rewrittenQuery: text(body.rewrittenQuery, 'rewrittenQuery', Number.MAX_SAFE_INTEGER),
     groundingStatus: body.groundingStatus,
     historyFromSeq: int(body.historyFromSeq, 'historyFromSeq', { min: 1 }),
-    sources,
+    sources: uniqueSources,
     usage: usage(body.usage),
     ...(metadataEnabled ? { tutoringMeta: metadataDto.metadata(body.tutoringMeta), proposedAction: metadataDto.action(body.proposedAction) } : {}),
   };
