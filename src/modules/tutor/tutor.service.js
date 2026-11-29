@@ -20,6 +20,9 @@ const personalizedDto = require('./dto/aiPersonalizedContext.dto');
 const { assertKnownConcepts } = require('./conceptScope');
 const { personalizationProvider } = require('./personalization');
 const recommendation = require('./recommendation');
+const verifiedContextRepository = require('./verified-context.repository');
+const personalizationSignals = require('./personalization/service');
+const personalizationRepository = require('./personalization/repository');
 const conversationSummary = require('./conversationSummary');
 
 // #99 같은 대화방·같은 사용자 요청을 트랜잭션 안에서 순서대로 처리 (트랜잭션이 끝나면 자동 해제)
@@ -54,6 +57,7 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
   const personalization = options.personalization === undefined ? personalizationProvider() : options.personalization;
   const personalizationEnabled = options.personalizationEnabled ?? env.tutorPersonalizationEnabled;
   const metadataEnabled = options.metadataEnabled ?? env.tutorMetadataEnabled;
+  const verifiedContextEnabled = options.verifiedContextEnabled ?? env.tutorVerifiedContextEnabled;
   const summaryEnabled = options.summaryEnabled ?? env.tutorSummaryEnabled;
 
   // P5 긴 대화 누적 요약: 답변 저장 뒤 별도 트랜잭션. 실패해도 답변은 성공 (다음 요청에서 다시 시도)

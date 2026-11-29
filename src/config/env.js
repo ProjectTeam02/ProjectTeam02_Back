@@ -28,6 +28,8 @@ module.exports = {
   // #171 개인화 튜터: true일 때만 personalizedContext를 AI 서버로 보낸다 (운영 AI 서버가 이 필드를 받는 버전인지 확인 후 켜기)
   tutorPersonalizationEnabled: process.env.TUTOR_PERSONALIZATION_ENABLED === 'true',
   tutorMetadataEnabled: process.env.TUTOR_METADATA_ENABLED === 'true',
+  // #179 개념 지정 질문에 Backend 승인 근거 경계(verifiedContext)를 보낸다. AI 이미지 b7b9dfb 이상에서만 켠다
+  tutorVerifiedContextEnabled: process.env.TUTOR_VERIFIED_CONTEXT_ENABLED === 'true',
   // P5 긴 대화 누적 요약 (AI 계약의 기존 summary·summaryUntilSeq만 사용 → 모든 AI 버전과 호환). false로 끌 수 있음
   tutorSummaryEnabled: process.env.TUTOR_SUMMARY_ENABLED !== 'false',
   kakaoRestApiKey: process.env.KAKAO_REST_API_KEY,
