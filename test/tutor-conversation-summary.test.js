@@ -110,3 +110,20 @@ test('service: summary failure never fails the tutor answer; disabled flag skips
   for (let n = 1; n <= 7; n += 1) await chat(service, conversationId, n);
   assert.equal(off.tables.get(AiConversationSummary).length, 0);
 });
+
+test('service: summary-id lookup failure records null and the answer still completes', async () => {
+  const dataSource = fakeDataSource();
+  const aiClient = { answer: async body => aiAnswer(body.requestId) };
+  const service = tutorService(dataSource, aiClient, { personalizationEnabled: false, summaryEnabled: true });
+  const { conversationId } = await service.createConversation(id(9), { entryPoint: 'NAV' });
+  for (let n = 1; n <= 6; n += 1) await chat(service, conversationId, n);   // creates a summary
+  const original = summary.summaryIdFor;
+  const warn = console.warn; console.warn = () => {};
+  summary.summaryIdFor = async () => { throw Object.assign(new Error('lookup failed'), { code: 'X' }); };
+  try {
+    const result = await chat(service, conversationId, 7);
+    assert.equal(result.assistantMessage.status, 'COMPLETED');
+    const answer7 = dataSource.tables.get(AiMessage).find(m => m.role === 'ASSISTANT' && m.sequenceNo === 14);
+    assert.equal(answer7.summaryId, null);
+  } finally { summary.summaryIdFor = original; console.warn = warn; }
+});
