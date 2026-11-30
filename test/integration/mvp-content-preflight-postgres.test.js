@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { readFileSync, writeFileSync } = require('node:fs');
 const { Client } = require('pg');
@@ -97,9 +97,20 @@ test('preflight reads isolated PostgreSQL, and malformed review is never persist
     assert.equal(cli.status,1,cli.stderr);
   });
 
-  await t.test('published review with no choices returns HTTP 503 and no attempt/submission', async () => {
+  await t.test('eligible published review with an incomplete choice set returns HTTP 503 and writes no review attempt or submission', async () => {
     await db.getRepository(E.ReviewItem).update(item.reviewItemId,{conceptCode:c.conceptCode});
-    await db.getRepository(E.QuestionChoice).delete({questionId:qq[0].questionId});
+    const questionId = qq[0].questionId;
+    const choices = await db.getRepository(E.QuestionChoice).find({ where: { questionId }, order: { baseOrder: 'ASC' } });
+    const prior = await save(E.LearningAttempt, {
+      userId: user.userId, stageId: normal.stageId, attemptNo: 1, attemptType: 'PLAY', mode: 'START',
+      status: 'ABANDONED', endReason: 'ABANDONED', maxQuestionCount: 3, requiredCorrectCount: 2,
+      initialHp: 2, finalHp: 2, submittedCount: 1, correctCount: 0, endedAt: new Date(),
+    });
+    await save(E.QuestionSubmission, {
+      submissionId: randomUUID(), attemptId: prior.attemptId, questionId, sequenceNo: 1, choiceId: choices[1].choiceId,
+      displayedChoiceOrder: choices.map(choice => choice.choiceId), selectedPosition: 2, isCorrect: false, hpBefore: 2, hpAfter: 2,
+    });
+    await db.getRepository(E.QuestionChoice).delete([choices[2].choiceId, choices[3].choiceId]);
     const invalid = await record('05-malformed-choice');
     assert.ok(ids(invalid).includes('PUBLIC_QUESTION_INVALID'));
     env.jwtAccessSecret = randomBytes(32).toString('hex');
