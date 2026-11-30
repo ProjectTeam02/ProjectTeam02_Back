@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: 배포 환경 원복 회귀 검사
+        run: bash deploy/tests/env-rollback.test.sh
       - uses: actions/setup-node@v4
         with:
           node-version: 24
