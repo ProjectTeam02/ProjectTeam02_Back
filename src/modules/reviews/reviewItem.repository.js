@@ -16,6 +16,28 @@ async function findLocked(manager, userId, questionCode) {
   });
 }
 
+async function submissionHistory(manager, userId, questionIds) {
+  if (!questionIds.length) return new Map();
+  const rows = await manager.query(`
+    SELECT question_id AS "questionId", EXTRACT(EPOCH FROM MAX(reviewed_at)) AS "lastReviewedAt"
+    FROM (
+      SELECT s.question_id, NULL::timestamptz AS reviewed_at
+      FROM learning.question_submissions s
+      JOIN learning.learning_attempts a ON a.attempt_id = s.attempt_id
+      WHERE a.user_id = $1 AND s.question_id = ANY($2::uuid[]) AND s.submitted_at IS NOT NULL
+      UNION ALL
+      SELECT s.question_id, s.submitted_at
+      FROM review.review_submissions s
+      JOIN review.review_attempts a ON a.review_attempt_id = s.review_attempt_id
+      WHERE a.user_id = $1 AND s.question_id = ANY($2::uuid[]) AND s.submitted_at IS NOT NULL
+    ) submissions
+    GROUP BY question_id
+  `, [userId, [...new Set(questionIds)]]);
+  return new Map(rows.map(({ questionId, lastReviewedAt }) => [
+    questionId, lastReviewedAt === null ? Number.NEGATIVE_INFINITY : Number(lastReviewedAt),
+  ]));
+}
+
 function recordAnswer(item, isCorrect) {
   item.lastAnswerResult = isCorrect ? 'CORRECT' : 'WRONG';
   item.lastAnsweredAt = new Date();
@@ -92,6 +114,7 @@ async function collectWrongAnswer(manager, {
 
 module.exports = {
   findLocked,
+  submissionHistory,
   recordAnswer,
   collectWrongAnswer,
 };
