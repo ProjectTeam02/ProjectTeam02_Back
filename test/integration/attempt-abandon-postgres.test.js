@@ -203,6 +203,48 @@ test('explicit learning-attempt abandonment over HTTP and isolated PostgreSQL', 
     assert.equal(retry.attemptNo, opened.attemptNo + 1);
   });
 
+  await t.test('a delayed normal answer replay keeps the original next question after the attempt finishes', async () => {
+    const owner = await player('재전송일반');
+    const opened = await start(normal, owner);
+    const path = normal.answer(opened.attemptId);
+    const firstAnswer = await answerFor(opened.currentQuestion, true);
+    const first = data(await request('POST', path, owner, firstAnswer), 201);
+    const final = data(await request('POST', path, owner, await answerFor(first.nextQuestion, true)), 201);
+    assert.equal(final.status, 'PASSED');
+    const before = await effects(owner);
+    const replay = data(await request('POST', path, owner, firstAnswer), 201);
+    assert.deepEqual(replay, { ...first, duplicate: true });
+    assert.equal((await savedAnswers(opened.attemptId)).length, 2);
+    assert.equal((await saved(opened.attemptId)).status, 'PASSED');
+    assert.deepEqual(await effects(owner), before);
+  });
+
+  for (const [label, type] of [['Normal', normal], ['Boss', boss]]) {
+    await t.test(`${label} preserves submitted answers when a retired next question requires explicit abandonment`, async () => {
+      const owner = await player(`철회${label}`, type);
+      const opened = await start(type, owner);
+      const graded = await play(type, owner, opened, [true]);
+      const questionId = graded.nextQuestion.id;
+      const questionsRepo = db.getRepository(E.Question);
+      const before = await savedAnswers(opened.attemptId);
+      const nextAnswer = await answerFor(graded.nextQuestion, true);
+      await questionsRepo.update({ questionId }, { status: 'RETIRED' });
+      try {
+        assert.equal((await request('GET', type.view(opened.attemptId), owner)).status, 503);
+        assert.equal((await request('POST', type.start, owner, { mode: 'RETRY' })).status, 503);
+        assert.equal((await request('POST', type.answer(opened.attemptId), owner, nextAnswer)).status, 503);
+        assert.deepEqual(await savedAnswers(opened.attemptId), before);
+        assert.equal((await saved(opened.attemptId)).status, 'IN_PROGRESS');
+        assert.equal(data(await abandon(opened.attemptId, owner), 200).status, 'ABANDONED');
+        assert.deepEqual(await savedAnswers(opened.attemptId), before);
+      } finally {
+        await questionsRepo.update({ questionId }, { status: 'PUBLISHED' });
+      }
+      const retry = await start(type, owner, 'RETRY');
+      assert.notEqual(retry.attemptId, opened.attemptId);
+    });
+  }
+
   for (const [label, type, answers] of [
     ['Normal after one answer', normal, [true]], ['Boss after one answer', boss, [true]],
     ['Boss after four answers', boss, [true, false, true, false]],
