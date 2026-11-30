@@ -266,7 +266,7 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
               if (question === undefined) question = await repository(manager, StageQuestion).findOne({
                 where: { stageId: attempt.stageId, questionId }, relations: { question: true },
               });
-              const replayPosition = combat ? { ...attempt, status, submittedCount: priorKey.sequenceNo } : attempt;
+              const replayPosition = { ...attempt, status, submittedCount: priorKey.sequenceNo };
               return submitDto.submitted({
                 attemptId, questionId, choiceId, isCorrect: priorKey.isCorrect,
                 explanation: question?.question?.explanation,
