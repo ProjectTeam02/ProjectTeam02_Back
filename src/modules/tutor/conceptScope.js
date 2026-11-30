@@ -6,24 +6,30 @@
  *       AI 서버 호출·사용량 차감 전에 실행해서, 잘못된 요청은 422로 바로 돌려준다.
  */
 const { In } = require('typeorm');
-const { Concept, ConceptStatus } = require('@leren/database');
+const { Concept, ConceptStatus, Stage, Topic } = require('@leren/database');
 const AppError = require('../../common/errors/AppError');
 
 async function assertKnownConcepts(manager, input) {
   const context = input.context || {};
   const codes = [...new Set([...(input.knowledgeScope?.conceptCodes || []), ...(context.conceptCode ? [context.conceptCode] : [])])];
   const conceptId = context.conceptId || null;
+  if (context.topicId && !await manager.getRepository(Topic).existsBy({ topicId: context.topicId, status: 'PUBLISHED' })) {
+    throw AppError.validation('공개된 학습 주제가 아닙니다.', { topicId: context.topicId });
+  }
+  if (context.stageId && !await manager.getRepository(Stage).existsBy({
+    stageId: context.stageId, status: 'PUBLISHED', topic: { status: 'PUBLISHED' },
+  })) throw AppError.validation('공개된 Stage가 아닙니다.', { stageId: context.stageId });
   if (!codes.length && !conceptId) return;
 
   const repo = manager.getRepository(Concept);
   if (codes.length) {
-    const rows = await repo.find({ where: { conceptCode: In(codes), status: ConceptStatus.Published }, select: { conceptCode: true } });
+    const rows = await repo.find({ where: { conceptCode: In(codes), status: ConceptStatus.Published, topic: { status: 'PUBLISHED' } }, select: { conceptCode: true } });
     const known = new Set(rows.map(row => row.conceptCode));
     const unknown = codes.filter(code => !known.has(code));
     if (unknown.length) throw AppError.validation('공개된 개념 코드가 아닙니다.', { unknownConceptCodes: unknown });
   }
   if (conceptId) {
-    const concept = await repo.findOne({ where: { conceptId, status: ConceptStatus.Published }, select: { conceptId: true, conceptCode: true } });
+    const concept = await repo.findOne({ where: { conceptId, status: ConceptStatus.Published, topic: { status: 'PUBLISHED' } }, select: { conceptId: true, conceptCode: true } });
     if (!concept) throw AppError.validation('context.conceptId에 해당하는 공개 개념이 없습니다.', { conceptId });
     if (context.conceptCode && concept.conceptCode !== context.conceptCode) {
       throw AppError.validation('context.conceptId와 context.conceptCode가 서로 다른 개념입니다.', {

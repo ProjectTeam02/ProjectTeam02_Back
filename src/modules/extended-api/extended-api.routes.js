@@ -130,6 +130,11 @@ async function inspectReviewAttempt(manager, attempt) {
   if (submissions.some(row => row.question?.status !== 'PUBLISHED')) {
     return { contentError: AppError.notFound('공개 복습 문항을 찾을 수 없습니다.') };
   }
+  const unanswered = submissions.filter(row => !row.submittedAt).map(row => row.questionId);
+  const history = await reviewItems.submissionHistory(manager, attempt.userId, unanswered);
+  if (unanswered.some(questionId => !history.has(questionId))) {
+    return { contentError: AppError.notFound('복습 자격이 있는 문항을 찾을 수 없습니다.') };
+  }
   const questionIds = [...new Set(submissions.map(row => row.questionId))];
   const choices = await repo(manager, QuestionChoice).findBy({ questionId: In(questionIds) });
   const byId = new Map(choices.map(choice => [choice.choiceId, choice]));
@@ -205,7 +210,17 @@ async function createReviewAttempt(manager, userId, mission, reviewType, entryPo
   const conceptCode = mission?.conceptCode || null;
   const items = await repo(manager, ReviewItem).find({ where: { userId, latestQuestion: { status: 'PUBLISHED' } },
     relations: { latestQuestion: true }, order: { lastAnsweredAt: 'ASC', firstRegisteredAt: 'ASC' } });
-  const candidates = items.filter(item => (conceptCode ? item.conceptCode === conceptCode : true) && (item.wrongCount > 0 || item.isBookmarked));
+  const selected = items.filter(item => (conceptCode ? item.conceptCode === conceptCode : true) && (item.wrongCount > 0 || item.isBookmarked));
+  const history = await reviewItems.submissionHistory(manager, userId, selected.map(item => item.latestQuestionId));
+  const candidates = selected.filter(item => history.has(item.latestQuestionId));
+  if (!mission) {
+    candidates.sort((a, b) => {
+      const left = history.get(a.latestQuestionId);
+      const right = history.get(b.latestQuestionId);
+      if (left !== right) return left < right ? -1 : 1;
+      return b.wrongCount - a.wrongCount || a.reviewItemId.localeCompare(b.reviewItemId);
+    });
+  }
   const limit = mission?.targetQuestionCount || 5;
   const pools = [];
   for (const item of candidates) {
@@ -257,6 +272,8 @@ async function answerReview(userId, reviewAttemptId, input) {
       return { ...(await reviewAttemptResponse(manager, attempt)), result: { isCorrect: Boolean(submission.isCorrect), explanation: question?.explanation || null, duplicate: true } };
     }
     if (attempt.status !== 'IN_PROGRESS') throw AppError.conflict('종료된 복습 응시에는 제출할 수 없습니다.');
+    const history = await reviewItems.submissionHistory(manager, userId, [questionId]);
+    if (!history.has(questionId)) throw AppError.notFound('복습 자격이 있는 문항을 찾을 수 없습니다.');
     const choice = await repo(manager, QuestionChoice).findOneBy({ questionId: submission.questionId, choiceId });
     if (!choice) throw AppError.validation('해당 문항의 선택지가 아닙니다.');
     submission.choiceId = choice.choiceId; submission.isCorrect = Boolean(choice.isCorrect); submission.submittedAt = new Date();
@@ -296,6 +313,9 @@ async function upsertBookmark(userId, questionId, bookmarked) {
     const conceptCode = question.concept?.conceptCode;
     if (!conceptCode) throw AppError.unavailable('문항의 개념 정보가 없습니다.');
     let item = await reviewItems.findLocked(manager, userId, question.questionCode);
+    if (bookmarked && !(await reviewItems.submissionHistory(manager, userId, [question.questionId])).has(question.questionId)) {
+      throw AppError.forbidden('답안을 제출한 문항만 북마크할 수 있습니다.');
+    }
     if (!item && !bookmarked) return { questionId: question.questionId, bookmarked: false, reviewItemId: null };
     if (!item) item = repo(manager, ReviewItem).create({ userId, questionCode: question.questionCode, latestQuestionId: question.questionId,
       conceptCode, firstReason: 'BOOKMARK', wrongCount: 0, isBookmarked: bookmarked, bookmarkedAt: bookmarked ? new Date() : null, unbookmarkedAt: bookmarked ? null : new Date() });
@@ -332,7 +352,7 @@ function routes() {
     return data(res, result, result.resumed ? 200 : 201);
   }));
   router.get('/bosses/:bossId', auth, validate(requestDto.boss), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
-    const stage = await repo(manager, Stage).findOne({ where: { stageId: req.params.bossId, stageType: 'BOSS', status: 'PUBLISHED' }, relations: { topic: true } });
+    const stage = await repo(manager, Stage).findOne({ where: { stageId: req.params.bossId, stageType: 'BOSS', status: 'PUBLISHED', topic: { status: 'PUBLISHED' } } });
     if (!stage) throw AppError.notFound('공개된 Boss Stage를 찾을 수 없습니다.');
     return { ...publicStage(stage), maxQuestionCount: bossQuestionCount,
       initialMonsterHp: bossCombat.initialHp, requiredCorrectCount: bossCombat.minimumCorrectCount };
@@ -356,7 +376,7 @@ function routes() {
   }))));
   router.put('/learning/progress/:stageId', auth, validate(progressRequestDto.parse), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
     const stageId = req.params.stageId; const position = req.body.contentPosition;
-    const stage = await repo(manager, Stage).findOneBy({ stageId, status: 'PUBLISHED' }); if (!stage) throw AppError.notFound('Stage를 찾을 수 없습니다.');
+    const stage = await repo(manager, Stage).findOneBy({ stageId, status: 'PUBLISHED', topic: { status: 'PUBLISHED' } }); if (!stage) throw AppError.notFound('Stage를 찾을 수 없습니다.');
     if (stage.stageType === 'BOSS') throw AppError.validation('Boss Stage에는 학습 진도를 저장할 수 없습니다.');
     const progressRepo = repo(manager, UserStageProgress);
     const userId = req.user.sub;
@@ -379,6 +399,8 @@ function routes() {
     if (req.query.source === 'BOOKMARK') rows = rows.filter(row => row.isBookmarked); if (req.query.source === 'WRONG') rows = rows.filter(row => row.wrongCount > 0);
     if (req.query.conceptId) rows = rows.filter(row => row.latestQuestion?.conceptId === req.query.conceptId);
     if (req.query.topicId) rows = rows.filter(row => row.latestQuestion?.concept?.topicId === req.query.topicId);
+    const history = await reviewItems.submissionHistory(manager, req.user.sub, rows.map(row => row.latestQuestionId));
+    rows = rows.filter(row => history.has(row.latestQuestionId));
     const total = rows.length; return { items: await Promise.all(rows.slice(paging.skip, paging.skip + paging.size).map(row => reviewItemResponse(manager, row))), page: paging.page, size: paging.size, total };
   }))));
   router.get('/reviews/due', auth, validate(requestDto.due), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {

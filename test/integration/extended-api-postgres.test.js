@@ -11,8 +11,9 @@ const config = process.env.LEREN_EXTENDED_API_PG_TEST_CONFIG;
 test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한다', { skip: !config, timeout: 120000 }, async t => {
   const options = JSON.parse(config);
   const { AppDataSource: db, User, UserSession, AccountToken, Topic, Stage, Concept, Question,
-    QuestionChoice, StageQuestion, LearningAttempt, UserStageProgress, ReviewItem, ReviewMission,
-    Costume, UserCostume, UserEquippedCostume, UserWallet, UserGrowth, CharacterClass, UserCharacter, CoinLedger,
+    QuestionChoice, StageQuestion, TopicPrerequisite, StageConcept, ConceptSection, LearningAttempt, QuestionSubmission,
+    UserStageProgress, ReviewItem, ReviewMission,
+    Costume, UserCostume, UserEquippedCostume, UserWallet, UserGrowth, CharacterClass, UserCharacter, CoinLedger, ExpLedger,
     UserSetting, AiConversation } = require('@leren/database');
   const env = require('../../src/config/env');
   const previous = { ...db.options };
@@ -70,9 +71,14 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
     await stageQuestionRepo.save({ stageId: normal.stageId, questionId: questions[index].question.questionId, questionOrder: index + 1 });
   }
   await db.getRepository(UserStageProgress).save({ userId: user.userId, stageId: normal.stageId, progressStatus: 'PASSED', firstPassedAt: new Date() });
-  await db.getRepository(LearningAttempt).save({ userId: user.userId, stageId: normal.stageId, attemptNo: 1,
+  const prior = await db.getRepository(LearningAttempt).save({ userId: user.userId, stageId: normal.stageId, attemptNo: 1,
     attemptType: 'PLAY', mode: 'START', status: 'FAILED', endReason: 'QUESTIONS_EXHAUSTED', maxQuestionCount: 3,
     requiredCorrectCount: 2, initialHp: 2, finalHp: 2, submittedCount: 3, correctCount: 0, endedAt: new Date() });
+  await db.getRepository(QuestionSubmission).save(questions.slice(0, 3).map(({ question, choices }, index) => ({
+    submissionId: randomUUID(), attemptId: prior.attemptId, questionId: question.questionId, sequenceNo: index + 1,
+    displayedChoiceOrder: choices.map(choice => choice.choiceId), choiceId: choices[1].choiceId,
+    selectedPosition: 2, isCorrect: false, hpBefore: 2, hpAfter: 2,
+  })));
   const reviewItem = await db.getRepository(ReviewItem).save({ userId: user.userId, questionCode: questions[0].question.questionCode,
     latestQuestionId: questions[0].question.questionId, conceptCode: concept.conceptCode, sourceStageId: normal.stageId,
     firstReason: 'WRONG', wrongCount: 1, isBookmarked: true });
@@ -422,5 +428,124 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
       db.subscribers.splice(db.subscribers.indexOf(subscriber), 1);
     }
     assert.equal(await conversations.countBy({ userId: otherUser.userId }), before);
+  });
+
+  await t.test('curriculum publication and archival keep exact version, unlock and history boundaries', async () => {
+    const topicRepo = db.getRepository(Topic);
+    const stageRepo = db.getRepository(Stage);
+    const conceptRepo = db.getRepository(Concept);
+    const next = await topicRepo.save({ topicCode: `EXT2-${suffix}`, topicNo: 14000 + (parseInt(suffix, 16) % 10000),
+      title: '신규 지역', status: 'DRAFT' });
+    const versionTwo = await conceptRepo.save({ topicId: next.topicId, conceptCode: concept.conceptCode, version: 2,
+      supersedesConceptId: concept.conceptId, title: '신규 카드 전용 개념', status: 'REVIEW_PENDING' });
+    const stages = await stageRepo.save([1, 2, 3, 4, 5].map(stageNo => {
+      const isBoss = stageNo === 5;
+      return { topicId: next.topicId, stageCode: `EXT2-${suffix}-${stageNo}`, stageNo, stageType: isBoss ? 'BOSS' : 'NORMAL',
+        title: `신규 Stage ${stageNo}`, status: 'PUBLISHED', maxQuestionCount: isBoss ? 7 : 3,
+        requiredCorrectCount: isBoss ? 6 : 2, initialMonsterHp: isBoss ? 6 : 2,
+        rewardTotalExp: isBoss ? 100 : 30, rewardEconomyExp: isBoss ? 50 : 20, rewardCoin: isBoss ? 150 : 50 };
+    }));
+    const [first, second, , , nextBoss] = stages;
+    await db.getRepository(TopicPrerequisite).save({ topicId: next.topicId, prerequisiteTopicId: topic.topicId });
+    await db.getRepository(StageConcept).save({ stageId: first.stageId, conceptId: versionTwo.conceptId, displayOrder: 1, isPrimary: true });
+    await db.getRepository(ConceptSection).save({ conceptId: versionTwo.conceptId, pageNo: 1, sortOrder: 1,
+      sectionType: 'DEFINITION', body: '신규 커리큘럼 카드' });
+    const api = (route, options) => request('/api/v1' + route, options);
+    const map = () => api(`/topics/${next.topicId}/stages`);
+    const detail = id => api(`/stages/${id}`);
+    const start = id => api(`/stages/${id}/attempts`, { method: 'POST', body: { mode: 'START' } });
+    const newConceptRoute = `/concepts/${versionTwo.conceptId}`;
+    assert.equal(ok(await api(`/concepts/${concept.conceptId}`)).version, 1);
+    assert.equal(ok(await api('/topics')).items.some(row => row.topicId === next.topicId), false);
+    assert.equal(ok(await api('/topics/tree')).items.some(row => row.topicId === next.topicId), false);
+    for (const get of [map(), detail(first.stageId), api(`/bosses/${nextBoss.stageId}`), api(newConceptRoute), start(first.stageId)]) {
+      assert.equal((await get).status, 404);
+    }
+    assert.equal((await api(`/learning/progress/${first.stageId}`, { method: 'PUT', body: { contentPosition: 1 } })).status, 404);
+    assert.equal((await api('/tutor/conversations', { method: 'POST', body: { contextStageId: first.stageId } })).status, 422);
+    const { assertKnownConcepts } = require('../../src/modules/tutor/conceptScope');
+    await assert.rejects(assertKnownConcepts(db.manager, { context: { stageId: first.stageId } }), { code: 'VALIDATION_ERROR' });
+
+    await topicRepo.update(next.topicId, { status: 'PUBLISHED' });
+    const region = ok(await map()).items;
+    assert.deepEqual(region.map(row => [row.stageNo, row.stageType, row.isUnlocked]),
+      [[1, 'NORMAL', false], [2, 'NORMAL', false], [3, 'NORMAL', false], [4, 'NORMAL', false], [5, 'BOSS', false]]);
+    assert.equal((await start(first.stageId)).status, 403);
+    assert.deepEqual(ok(await detail(first.stageId)).concepts, []);
+    assert.equal((await api(newConceptRoute)).status, 404);
+    await conceptRepo.update(versionTwo.conceptId, { status: 'PUBLISHED' });
+    assert.equal(ok(await api(newConceptRoute)).cards[0].body, '신규 커리큘럼 카드');
+    assert.equal(ok(await detail(first.stageId)).concepts[0].conceptId, versionTwo.conceptId);
+    await db.getRepository(UserStageProgress).save({ userId: user.userId, stageId: boss.stageId, progressStatus: 'PASSED', firstPassedAt: new Date() });
+    assert.equal(ok(await detail(first.stageId)).isUnlocked, true);
+    assert.equal(ok(await detail(second.stageId)).isUnlocked, false);
+    const firstDetail = ok(await detail(first.stageId));
+    assert.deepEqual([firstDetail.monsterName, firstDetail.monsterImageKey], [null, null]);
+    assert.deepEqual([firstDetail.maxQuestionCount, firstDetail.requiredCorrectCount, firstDetail.initialMonsterHp,
+      firstDetail.rewardTotalExp, firstDetail.rewardEconomyExp, firstDetail.rewardCoin], [3, 2, 2, 30, 20, 50]);
+    const finalDetail = ok(await detail(nextBoss.stageId));
+    assert.deepEqual([finalDetail.maxQuestionCount, finalDetail.requiredCorrectCount, finalDetail.initialMonsterHp,
+      finalDetail.rewardTotalExp, finalDetail.rewardEconomyExp, finalDetail.rewardCoin], [7, 6, 6, 100, 50, 150]);
+    const bossContract = ok(await api(`/bosses/${nextBoss.stageId}`));
+    assert.deepEqual([bossContract.maxQuestionCount, bossContract.requiredCorrectCount, bossContract.initialMonsterHp], [7, 5, 6]);
+    assert.equal(firstDetail.quizReady, false);
+    assert.equal((await start(first.stageId)).status, 503);
+    assert.equal(firstDetail.progressStatus, 'NOT_STARTED');
+    const newChoices = new Map();
+    for (let index = 1; index <= 3; index += 1) {
+      const q = await questionRepo.save({ questionCode: `EXT2Q-${suffix}-${index}`, conceptId: versionTwo.conceptId,
+        questionText: `신규 문항 ${index}`, explanation: '신규 해설', generatedBy: 'MANUAL', status: 'PUBLISHED' });
+      const answers = await choiceRepo.save([1, 2, 3, 4].map(baseOrder => ({ questionId: q.questionId, baseOrder,
+        choiceText: `신규 보기 ${baseOrder}`, isCorrect: baseOrder === 1 })));
+      newChoices.set(q.questionId, answers[0].choiceId);
+      await stageQuestionRepo.save({ stageId: first.stageId, questionId: q.questionId, questionOrder: index });
+    }
+    const entered = ok(await start(first.stageId), 201);
+    async function clear(attempt) {
+      let current = attempt.currentQuestion;
+      for (let index = 0; index < 2; index += 1) {
+        const path = `/attempts/${attempt.attemptId}/answers`;
+        const body = { questionId: current.id, choiceId: newChoices.get(current.id), submissionId: randomUUID() };
+        const answered = ok(await api(path, { method: 'POST', body }), 201);
+        assert.equal(answered.status, index === 0 ? 'IN_PROGRESS' : 'PASSED');
+        const replay = ok(await api(path, { method: 'POST', body }), 201);
+        assert.equal(replay.submittedCount, answered.submittedCount);
+        assert.equal(replay.duplicate, true);
+        current = answered.nextQuestion;
+      }
+    }
+    await clear(entered);
+    assert.equal(ok(await detail(second.stageId)).isUnlocked, true);
+    await clear(ok(await api(`/stages/${first.stageId}/attempts`, { method: 'POST', body: { mode: 'RETRY' } }), 201));
+    const expEntries = await db.getRepository(ExpLedger).findBy({ userId: user.userId, sourceStageId: first.stageId });
+    const coinEntries = await db.getRepository(CoinLedger).findBy({ userId: user.userId, refId: first.stageId });
+    assert.deepEqual(expEntries.map(row => [row.totalExpAmount, row.economyExpAmount]), [[30, 20]]);
+    assert.deepEqual(coinEntries.map(row => row.amount), [50]);
+
+    const oldHistoryPath = `/learning/history/LEARNING/${normalAttempt.attemptId}`;
+    const recorded = ok(await api(oldHistoryPath));
+    const { seoulDatePlusDays } = require('../../src/modules/reviews/autoReview.repository');
+    const calendarPath = `/calendar/days/${seoulDatePlusDays(new Date(), 0)}`;
+    const calendar = ok(await api(calendarPath));
+    const ledger = ok(await api('/users/me/reward-ledger'));
+    const growth = ok(await api('/growth/me'));
+    const missionPath = `/reviews/missions/${mission.missionId}`;
+    const completedMission = ok(await api(missionPath));
+    await topicRepo.update(topic.topicId, { status: 'ARCHIVED' });
+    await stageRepo.update({ topicId: topic.topicId }, { status: 'ARCHIVED' });
+    await conceptRepo.update(concept.conceptId, { status: 'ARCHIVED' });
+    assert.equal((await detail(normal.stageId)).status, 404);
+    assert.equal((await api(`/concepts/${concept.conceptId}`)).status, 404);
+    assert.equal(ok(await detail(first.stageId)).isUnlocked, true);
+    assert.equal(ok(await detail(first.stageId)).progressStatus, 'PASSED');
+    assert.deepEqual(ok(await api(oldHistoryPath)), recorded);
+    assert.deepEqual(ok(await api(calendarPath)), calendar);
+    assert.deepEqual(ok(await api('/users/me/reward-ledger')), ledger);
+    assert.deepEqual(ok(await api('/growth/me')), growth);
+    assert.deepEqual(ok(await api(missionPath)), completedMission);
+    assert.equal((await api(`/questions/${questions[0].question.questionId}/bookmark`, { method: 'PUT' })).status, 200);
+    assert.equal(ok(await api('/reviews/items')).items.some(row => row.questionId === questions[0].question.questionId), true);
+    const direct = ok(await api('/reviews/attempts', { method: 'POST' }), 201);
+    assert.ok(direct.answers.some(row => row.questionId === questions[0].question.questionId));
   });
 });

@@ -18,10 +18,14 @@ function configurationFailure(stage) {
 
 async function poolFailure(manager, stageId) {
   const mappings = await manager.getRepository(StageQuestion).find({
-    where: { stageId }, relations: { question: true }, order: { questionOrder: 'ASC' },
+    where: { stageId }, relations: { question: { concept: { topic: true } } }, order: { questionOrder: 'ASC' },
   });
   // Fixed slots, not a draw from a larger bank. A fourth mapping is also invalid.
-  const slots = mappings.map(row => ({ order: row.questionOrder, status: row.question?.status }));
+  const slots = mappings.map(({ question, questionOrder }) => ({
+    order: questionOrder,
+    status: question?.concept?.status === 'PUBLISHED' && question.concept.topic?.status === 'PUBLISHED'
+      ? question.status : null,
+  }));
   if (slots.length > normalRules.questions) return failures.extraSlots;
   if (!hasPublishedSlots(slots, normalRules.questions)) return failures.slots;
   const counts = await manager.getRepository(QuestionChoice).createQueryBuilder('choice')

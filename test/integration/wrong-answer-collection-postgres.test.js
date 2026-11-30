@@ -231,6 +231,27 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
   const bookmark = (actor, method, questionId) =>
     http(method, `/questions/${questionId}/bookmark`, actor);
 
+  const historyStage = await save(E.Stage, {
+    ...stage, stageCode: `WR-H-${suffix}`, stageNo: 4, stageType: 'NORMAL',
+    title: '보존된 과거 Stage', status: 'ARCHIVED', maxQuestionCount: 3, requiredCorrectCount: 2, initialMonsterHp: 2,
+  });
+  let historyAttemptNo = 0;
+  async function priorAnswer(actor, questionId) {
+    const choices = await db.getRepository(E.QuestionChoice).find({ where: { questionId }, order: { baseOrder: 'ASC' } });
+    const correct = choices.find(choice => choice.isCorrect);
+    assert.ok(correct);
+    const attempt = await save(E.LearningAttempt, {
+      userId: actor.id, stageId: historyStage.stageId, attemptNo: ++historyAttemptNo, attemptType: 'PLAY', mode: 'START',
+      status: 'ABANDONED', endReason: 'ABANDONED', maxQuestionCount: 3, requiredCorrectCount: 2, initialHp: 2,
+      finalHp: 1, submittedCount: 1, correctCount: 1, endedAt: new Date(),
+    });
+    return save(E.QuestionSubmission, {
+      submissionId: randomUUID(), attemptId: attempt.attemptId, questionId, sequenceNo: 1, choiceId: correct.choiceId,
+      displayedChoiceOrder: choices.map(choice => choice.choiceId), selectedPosition: correct.baseOrder,
+      isCorrect: true, hpBefore: 2, hpAfter: 1,
+    });
+  }
+
   const stored = (actor, questionCode) =>
     items.findOneByOrFail({
       userId: actor.id,
@@ -299,6 +320,7 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     assert.equal(empty.status, 409);
 
     const question = questions[8];
+    await priorAnswer(actor, question.questionId);
     data(await bookmark(actor, 'PUT', question.questionId));
 
     const startPath = '/reviews/attempts';
@@ -357,6 +379,8 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
       questionId: newVersion.questionId, baseOrder, choiceText: `새 보기 ${baseOrder}`, isCorrect: baseOrder === 1
     })));
     await items.update({ userId: actor.id, questionCode: question.questionCode }, { latestQuestionId: newVersion.questionId });
+    assert.equal((await bookmark(actor, 'PUT', newVersion.questionId)).status, 403);
+    await priorAnswer(actor, newVersion.questionId);
 
     const resumed = data(await http('GET', attemptPath, actor));
     assert.deepEqual(data(await http('POST', startPath, actor)), resumed);
@@ -377,7 +401,11 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     assert.equal(duplicate.submittedCount, 1);
     assert.equal((await http('POST', `${attemptPath}/answers`, actor, { ...answer, choiceId: choiceOrder[0] })).status, 409);
 
-    for (const q of questions.slice(0, 6)) data(await bookmark(actor, 'PUT', q.questionId));
+    await items.update({ userId: actor.id, questionCode: question.questionCode }, { wrongCount: 2 });
+    for (const q of questions.slice(0, 6)) {
+      await priorAnswer(actor, q.questionId);
+      data(await bookmark(actor, 'PUT', q.questionId));
+    }
     const fresh = data(await http('POST', startPath, actor), 201);
     assert.notEqual(fresh.reviewAttemptId, started.reviewAttemptId);
     assert.equal(fresh.questionCount, 5);
@@ -390,6 +418,7 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     const midnight = Date.parse(`${dueDate}T00:00:00+09:00`);
     testContext.mock.timers.enable({ apis: ['Date'], now: midnight - 1 });
     const actor = await user('서울예정일');
+    await priorAnswer(actor, questions[9].questionId);
     data(await bookmark(actor, 'PUT', questions[9].questionId));
     const mission = await save(E.ReviewMission, {
       userId: actor.id, conceptCode: concept.conceptCode, firstRegisteredAt: new Date(),
@@ -421,6 +450,8 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
       explanation: '테스트 해설',
       generatedBy: 'MANUAL', status: 'PUBLISHED'
     });
+    await save(E.QuestionChoice, { questionId: question.questionId, baseOrder: 1, choiceText: '보기 1', isCorrect: true });
+    await priorAnswer(actor, question.questionId);
     data(await bookmark(actor, 'PUT', question.questionId));
     const attempts = db.getRepository(E.ReviewAttempt);
     const slots = db.getRepository(E.ReviewSubmission);
@@ -428,7 +459,7 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     assert.equal((await http('POST', '/reviews/attempts', actor)).status, 503);
     assert.equal(await attempts.countBy({ userId: actor.id }), 0);
 
-    const [,,, replaced] = await choices.save([1, 2, 3, 4].map(baseOrder => ({
+    const [,, replaced] = await choices.save([2, 3, 4].map(baseOrder => ({
       questionId: question.questionId, baseOrder, choiceText: `보기 ${baseOrder}`, isCorrect: baseOrder === 1
     })));
     const attempt = data(await http('POST', '/reviews/attempts', actor), 201);
@@ -476,9 +507,82 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     await save(E.QuestionChoice, catalog.flatMap(question => [1, 2, 3, 4].map(baseOrder => ({
       questionId: question.questionId, baseOrder, choiceText: `보기 ${baseOrder}`, isCorrect: baseOrder === 1,
     }))));
-    for (const question of catalog) data(await bookmark(actor, 'PUT', question.questionId));
+    for (const question of catalog) {
+      await priorAnswer(actor, question.questionId);
+      data(await bookmark(actor, 'PUT', question.questionId));
+    }
     return { actor, catalog };
   }
+
+  await t.test('bookmark eligibility requires the owner’s committed answer and preserves ineligible legacy rows', async () => {
+    const owner = await user('북마크자격');
+    const other = await user('다른제출');
+    const opened = await start(owner, normal);
+    const first = await grade(owner, normal, opened, true);
+    const finished = await grade(owner, normal, first, true);
+    assert.equal(finished.status, 'PASSED');
+    const unplayed = questions[2];
+    await priorAnswer(other, unplayed.questionId);
+    assert.equal((await bookmark(owner, 'PUT', unplayed.questionId)).status, 403);
+    assert.equal(data(await bookmark(owner, 'PUT', questions[0].questionId)).bookmarked, true);
+    const legacy = await save(E.ReviewItem, {
+      userId: owner.id, questionCode: unplayed.questionCode, latestQuestionId: unplayed.questionId,
+      conceptCode: concept.conceptCode, firstReason: 'BOOKMARK', wrongCount: 0, isBookmarked: true,
+    });
+    const list = data(await http('GET', '/reviews/items?source=BOOKMARK', owner));
+    assert.deepEqual(list.items.map(row => row.questionId), [questions[0].questionId]);
+    const legacyAttempt = await save(E.ReviewAttempt, {
+      userId: owner.id, reviewType: 'RECOMMENDED', entryPoint: 'REVIEW_NOTE', status: 'IN_PROGRESS',
+      questionCount: 1, submittedCount: 0, correctCount: 0,
+    });
+    const choices = await db.getRepository(E.QuestionChoice).find({ where: { questionId: unplayed.questionId } });
+    const legacySlot = await save(E.ReviewSubmission, {
+      reviewAttemptId: legacyAttempt.reviewAttemptId, reviewItemId: legacy.reviewItemId, questionId: unplayed.questionId,
+      sequenceNo: 1, displayedChoiceOrder: choices.map(choice => choice.choiceId),
+    });
+    assert.equal((await http('GET', reviewPath(legacyAttempt), owner)).status, 404);
+    const blocked = await http('POST', `${reviewPath(legacyAttempt)}/answers`, owner, {
+      submissionId: legacySlot.submissionId, questionId: unplayed.questionId, choiceId: choices[0].choiceId,
+    });
+    assert.equal(blocked.status, 404);
+    assert.equal((await reviewSlots.findOneByOrFail({ submissionId: legacySlot.submissionId })).submittedAt, null);
+    const direct = data(await http('POST', directReviewPath, owner), 201);
+    assert.equal((await readReview(legacyAttempt)).status, 'ABANDONED');
+    assert.deepEqual(direct.answers.map(row => row.questionId), [questions[0].questionId]);
+    assert.equal((await items.findOneByOrFail({ reviewItemId: legacy.reviewItemId })).isBookmarked, true);
+    assert.equal(data(await bookmark(owner, 'DELETE', unplayed.questionId)).bookmarked, false);
+  });
+
+  await t.test('direct review sorts unreviewed, then oldest reviewed, then wrong count and stable item ID', async () => {
+    const { actor, catalog } = await reviewFixture('review-order', 7);
+    const saved = await Promise.all(catalog.map(question => stored(actor, question.questionCode)));
+    for (const [i, count] of [1, 3, 3, 1, 9, 99, 0].entries()) {
+      await items.update(saved[i].reviewItemId, { wrongCount: count });
+    }
+    const attempt = await save(E.ReviewAttempt, {
+      userId: actor.id, reviewType: 'RECOMMENDED', entryPoint: 'REVIEW_NOTE', status: 'COMPLETED',
+      questionCount: 3, submittedCount: 3, correctCount: 3, completedAt: new Date(),
+    });
+    const abandoned = await save(E.ReviewAttempt, {
+      userId: actor.id, reviewType: 'RECOMMENDED', entryPoint: 'REVIEW_NOTE', status: 'ABANDONED',
+      questionCount: 1, submittedCount: 0, correctCount: 0,
+    });
+    for (const [position, [index, day]] of [[3, 1], [4, 1], [5, 2], [6, null]].entries()) {
+      const questionId = catalog[index].questionId;
+      const choices = await db.getRepository(E.QuestionChoice).find({ where: { questionId }, order: { baseOrder: 'ASC' } });
+      await save(E.ReviewSubmission, {
+        reviewAttemptId: (day ? attempt : abandoned).reviewAttemptId, reviewItemId: saved[index].reviewItemId, questionId,
+        sequenceNo: day ? position + 1 : 1, displayedChoiceOrder: choices.map(choice => choice.choiceId),
+        choiceId: day ? choices[0].choiceId : null, isCorrect: day ? true : null,
+        submittedAt: day ? new Date(Date.UTC(2026, 0, day)) : null,
+      });
+    }
+    const expected = [1, 2].sort((a, b) => saved[a].reviewItemId.localeCompare(saved[b].reviewItemId))
+      .concat([0, 6, 4]).map(i => catalog[i].questionId);
+    const direct = data(await http('POST', directReviewPath, actor), 201);
+    assert.deepEqual(direct.answers.map(row => row.questionId), expected);
+    assert.deepEqual(data(await http('POST', directReviewPath, actor)), direct);
+  });
 
   await t.test('F-03 direct restart abandons retired slots, preserves history, and creates once under contention', async () => {
     const { actor } = await reviewFixture('direct', 2);
@@ -539,7 +643,7 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     const path = `/reviews/missions/${mission.missionId}/attempts`;
     const old = data(await http('POST', path, actor), 201);
     assert.equal(old.answers[0].questionId, oldQuestion.questionId);
-    await db.getRepository(E.QuestionChoice).delete({ questionId: malformed.questionId });
+    await db.getRepository(E.QuestionChoice).delete({ questionId: malformed.questionId, isCorrect: false });
     await reviewQuestions.update(oldQuestion.questionId, { status: 'RETIRED' });
     const replacement = data(await http('POST', path, actor), 201);
     assert.deepEqual(replacement.answers.map(slot => slot.questionId), [eligible.questionId]);
@@ -605,7 +709,7 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     const old = data(await http('POST', directReviewPath, actor), 201);
     const slotsBefore = await readReviewSlots(old);
     await reviewQuestions.update(retired.questionId, { status: 'RETIRED' });
-    await db.getRepository(E.QuestionChoice).delete({ questionId: malformed.questionId });
+    await db.getRepository(E.QuestionChoice).delete({ questionId: malformed.questionId, isCorrect: false });
     let failedWrite = false;
     const subscriber = {
       listenTo: () => E.ReviewSubmission,
@@ -806,6 +910,7 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     const first = await start(actor, normal);
     const second = await start(actor, parallel);
 
+    await priorAnswer(actor, first.currentQuestion.id);
     const mark = data(
       await bookmark(actor, 'PUT', first.currentQuestion.id)
     );
@@ -1097,6 +1202,7 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     const opened = await start(actor, normal);
     const answer = await prepare(opened, false);
 
+    await priorAnswer(actor, answer.questionId);
     const mark = data(
       await bookmark(actor, 'PUT', answer.questionId)
     );
@@ -1177,6 +1283,7 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
 
       const final = await prepare(state, false);
 
+      await priorAnswer(actor, final.questionId);
       const mark = data(
         await bookmark(actor, 'PUT', final.questionId)
       );

@@ -44,6 +44,9 @@ test('Tutor metadata over Express, PostgreSQL and mock FastAPI', { skip: !config
   const stage = await save(E.Stage, { topicId: topic.topicId, stageNo: 1, stageCode: `TM-S-${suffix}`, stageType: 'NORMAL',
     status: 'PUBLISHED', title: 'Stage', maxQuestionCount: 3, requiredCorrectCount: 2, initialMonsterHp: 2,
     rewardTotalExp: 0, rewardEconomyExp: 0, rewardCoin: 0 });
+  const otherStage = await save(E.Stage, { topicId: topic.topicId, stageNo: 2, stageCode: `TM-S2-${suffix}`, stageType: 'NORMAL',
+    status: 'PUBLISHED', title: 'Other Stage', maxQuestionCount: 3, requiredCorrectCount: 2, initialMonsterHp: 2,
+    rewardTotalExp: 0, rewardEconomyExp: 0, rewardCoin: 0 });
   async function makeQuestion(label) {
     const question = await save(E.Question, { conceptId: concept.conceptId, questionCode: `TM-${label}-${suffix}`,
       status: 'PUBLISHED', generatedBy: 'MANUAL', questionText: label, explanation: `explanation-${label}-${suffix}` });
@@ -141,9 +144,12 @@ test('Tutor metadata over Express, PostgreSQL and mock FastAPI', { skip: !config
   await t.test('mismatched contexts and non-public content do not produce candidates; historical questions still work', async () => {
     reply = () => ({});
     assert.equal((await ask('foreign', { ...context, attemptId: other.attemptId })).status, 404);
+    const beforeInvalid = requested.length;
+    assert.equal((await ask('unknown-stage', { ...context, stageId: randomUUID() })).status, 422);
+    assert.equal(requested.length, beforeInvalid);
     for (const [label, unsafe] of [
       ['historical', { ...context, questionId: prior.question.questionId }],
-      ['mismatched-stage', { ...context, stageId: randomUUID() }],
+      ['mismatched-stage', { ...context, stageId: otherStage.stageId }],
       ['mismatched-concept', { ...context, conceptCode: otherConcept.conceptCode }],
     ]) {
       assert.equal((await ask(label, unsafe)).status, 201);

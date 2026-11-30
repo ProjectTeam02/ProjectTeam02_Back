@@ -190,14 +190,14 @@ module.exports = {
     } },
     '/api/v1/reviews/items': { get: {
       ...secure('복습 문항 목록', [query('source', { type: 'string', enum: ['BOOKMARK', 'WRONG'] }), query('conceptId', { type: 'string', format: 'uuid' }), query('topicId', { type: 'string', format: 'uuid' }), query('page', { type: 'integer', minimum: 1 }), query('size', { type: 'integer', minimum: 1, maximum: 100 }), query('limit', { type: 'integer', minimum: 1, maximum: 100 })]),
-      description: '본인의 PUBLISHED 문항만 조회합니다. WRONG에는 일반 Stage와 Boss에서 실제 제출한 오답이 자동으로 반영됩니다. 북마크와 오답 이력은 같은 항목에 함께 존재할 수 있습니다.',
+      description: '본인이 실제 답안을 제출한 PUBLISHED 문항의 오답 및 북마크를 조회합니다. 답안이 없는 기존 항목은 표시하지 않으며 저장된 기록은 유지합니다.',
     } },
     '/api/v1/reviews/attempts': {
       post: {
         ...only(secure('복습 노트에서 바로 복습 시작', [], undefined, {
           ...reviewStartResponses, 409: { ...error, description: '복습할 적격 문항이 없음. 종료한 기존 고착 응시는 ABANDONED로 유지' },
         }), [200, 201, 401, 404, 409, 422, 503]),
-        description: '정상 진행 중인 직접 복습 응시는 200으로 재개합니다. 공개 철회나 보기 불일치로 고착된 응시는 ABANDONED로 종료합니다. 신규 응시는 오답·북마크의 PUBLISHED 문항을 최대 5개 선택합니다. 요청 본문과 query는 필요하지 않습니다.',
+        description: '정상 진행 중인 직접 복습 응시는 200으로 재개합니다. 철회, 보기 불일치 또는 본인 제출 증거가 없는 미제출 슬롯의 응시는 ABANDONED로 종료합니다. 신규 응시는 본인이 제출한 PUBLISHED 오답·북마크 문항을 복습 답안 없음, 오래된 복습, 오답 수 내림차순, 항목 ID 순으로 최대 5개 선택합니다. 요청 본문과 query는 필요하지 않습니다.',
       },
     },
     '/api/v1/reviews/missions/{missionId}': { get: secure('복습 임무 상세', [uuid('missionId')]) },
@@ -221,7 +221,9 @@ module.exports = {
       description: '같은 submissionId와 같은 선택지의 재전송은 result.duplicate=true입니다. 다른 답으로 재전송하면 409, 저장된 슬롯에 없는 선택지는 422입니다. 미제출 슬롯은 정답과 해설을 반환하지 않습니다.',
     } },
     '/api/v1/questions/{questionId}/bookmark': {
-      put: { ...secure('문항 북마크 등록', [uuid('questionId')]), description: 'PUBLISHED 문항만 북마크할 수 있습니다. 문항의 정오답과 관계없이 등록할 수 있습니다.' },
+      put: { ...secure('문항 북마크 등록', [uuid('questionId')], undefined, {
+        403: { ...error, description: '본인이 이 문항의 답안을 실제 제출한 기록이 없음' },
+      }), description: '본인이 일반 Stage, Boss 또는 복습에서 답안을 실제 제출한 PUBLISHED 문항만 정오답과 관계없이 등록할 수 있습니다.' },
       delete: { ...secure('문항 북마크 해제', [uuid('questionId')]), description: '북마크 표시를 해제하며 오답 이력은 보존합니다.' },
     },
     '/api/v1/statistics/overall': { get: secure('전체 학습 통계', [

@@ -58,9 +58,12 @@ async function lastSubmissionAt(manager, userId) {
 async function currentStageId(manager, userId, input) {
   if (input.context?.stageId) return input.context.stageId;
   const [row] = await manager.query(`
-    SELECT stage_id FROM learning.user_stage_progress
-    WHERE user_id = $1 AND progress_status = 'IN_PROGRESS'
-    ORDER BY updated_at DESC
+    SELECT progress.stage_id FROM learning.user_stage_progress progress
+    JOIN content.stages stage ON stage.stage_id = progress.stage_id
+    JOIN content.topics topic ON topic.topic_id = stage.topic_id
+    WHERE progress.user_id = $1 AND progress.progress_status = 'IN_PROGRESS'
+      AND stage.status = 'PUBLISHED' AND topic.status = 'PUBLISHED'
+    ORDER BY progress.updated_at DESC
     LIMIT 1`, [userId]);
   return row?.stage_id ?? null;
 }

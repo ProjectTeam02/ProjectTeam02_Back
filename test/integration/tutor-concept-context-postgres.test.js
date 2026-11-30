@@ -44,6 +44,11 @@ test('tutor concept graph and misconception context against isolated PostgreSQL'
   await concept('F', '깊이3');
   await concept('N', '다음 개념');
   await concept('U', '비공개 개념', 'DRAFT');
+  await concept('G', '비공개 개념을 경유한 공개 개념');
+  const draftTopic = await save(E.Topic, { topicCode: `CCD-${suffix}`, topicNo: 22000 + (parseInt(suffix.slice(0, 4), 16) % 2000),
+    status: 'DRAFT', title: '비공개 과목' });
+  const nextVersion = await save(E.Concept, { conceptCode: code('B'), version: 2, topicId: draftTopic.topicId,
+    status: 'PUBLISHED', title: '새 명목금리' });
   const edge = (from, to, status = 'APPROVED', displayOrder = 1) => save(E.ConceptPrerequisite, { conceptCode: code(from), prerequisiteConceptCode: code(to),
     displayOrder, reviewStatus: status, reviewedAt: status === 'PENDING' ? null : new Date() });
   await edge('A', 'B');                 // A ← B (깊이 1)
@@ -51,6 +56,7 @@ test('tutor concept graph and misconception context against isolated PostgreSQL'
   await edge('C', 'F');                 // C ← F (깊이 3 → 제외)
   await edge('A', 'D', 'PENDING', 2);   // 미승인 → 제외
   await edge('A', 'U', 'APPROVED', 3);  // 비공개 개념 → 제외
+  await edge('U', 'G');                 // 비공개 경유 경로 → 제외
   await edge('B', 'A');                 // 순환 (A ← B ← A)
   await edge('N', 'A');                 // 다음 개념 N (A를 선수로 둠)
 
@@ -87,7 +93,10 @@ test('tutor concept graph and misconception context against isolated PostgreSQL'
       [[code('B'), 1, 'PREREQUISITE', 'APPROVED', '명목금리'], [code('C'), 2, 'PREREQUISITE', 'APPROVED', '이자']]);
     assert.deepEqual(graph.relatedConcepts.map(n => [n.conceptCode, n.relationshipType]).sort(), [[code('B'), 'NEXT'], [code('N'), 'NEXT']]);
     assert.equal(await conceptGraphContext(db.manager, code('D')), null);   // 미승인 관계뿐인 개념
+    assert.equal(await conceptGraphContext(db.manager, code('U')), null);
     assert.equal(await conceptGraphContext(db.manager, null), null);
+    await db.getRepository(E.Topic).update(draftTopic.topicId, { status: 'PUBLISHED' });
+    assert.equal((await conceptGraphContext(db.manager, code('A'))).prerequisiteConcepts[0].title, nextVersion.title);
   });
 
   await t.test('오개념 가설: REJECTED 제외, 상태 그대로, 대상 개념만, 근거는 본인 제출만', async () => {

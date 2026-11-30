@@ -18,7 +18,7 @@ module.exports = manager => ({
     relations: { concept: true }, order: { displayOrder: 'ASC', conceptId: 'ASC' },
   }),
   progress: (userId, stageId) => manager.getRepository(UserStageProgress).findOneBy({ userId, stageId }),
-  previousStage: (topicId, stageNo) => manager.getRepository(Stage).findOneBy({ topicId, stageNo }),
+  previousStage: (topicId, stageNo) => manager.getRepository(Stage).findOneBy({ topicId, stageNo, status: 'PUBLISHED' }),
   prerequisites: topicId => manager.getRepository(TopicPrerequisite).findBy({ topicId }),
-  boss: topicId => manager.getRepository(Stage).findOneBy({ topicId, stageType: 'BOSS' }),
+  boss: topicId => manager.getRepository(Stage).findOneBy({ topicId, stageType: 'BOSS', status: 'PUBLISHED', topic: { status: 'PUBLISHED' } }),
 });
