@@ -105,11 +105,14 @@ test('real HTTP client sends FastAPI contract and handles HTTP, JSON, timeout an
   });
   server.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
-  const client = new FastApiClient({ baseUrl: `http://127.0.0.1:${server.address().port}`, internalToken: 'mock-only-key', timeoutMs: 100 });
+  // 정상·오류 응답은 넉넉한 시간(2초), 시간 초과 확인만 짧은 시간(100ms)으로 검사 (CI가 바쁠 때 정상 응답이 100ms를 넘겨 실패하던 문제)
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const client = new FastApiClient({ baseUrl, internalToken: 'mock-only-key', timeoutMs: 2000 });
+  const timeoutClient = new FastApiClient({ baseUrl, internalToken: 'mock-only-key', timeoutMs: 100 });
   const { conceptId, ...payload } = input();
   assert.equal((await client.generateQuestions(payload)).status, 'COMPLETED');
   for (mode of ['http', 'json', 'timeout', 'disconnect']) {
-    await assert.rejects(client.generateQuestions(payload), { code: 'SERVICE_UNAVAILABLE' });
+    await assert.rejects((mode === 'timeout' ? timeoutClient : client).generateQuestions(payload), { code: 'SERVICE_UNAVAILABLE' });
   }
   assert.equal(calls, 5);
 });
@@ -134,14 +137,17 @@ test('AI client tags each failure with a reason code and keeps the existing mess
   });
   server.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
-  const client = new FastApiClient({ baseUrl: `http://127.0.0.1:${server.address().port}`, internalToken: 'mock-only-key', timeoutMs: 100 });
+  // 위 테스트와 같은 이유로 시간 초과 확인만 짧은 시간(100ms)을 쓴다
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const client = new FastApiClient({ baseUrl, internalToken: 'mock-only-key', timeoutMs: 2000 });
+  const timeoutClient = new FastApiClient({ baseUrl, internalToken: 'mock-only-key', timeoutMs: 100 });
   for (const [next, reason, message] of [
     ['422', 'AI_REQUEST_REJECTED', 'AI 서버 요청에 실패했습니다.'], ['500', 'AI_HTTP_ERROR', 'AI 서버 요청에 실패했습니다.'],
     ['504', 'AI_TIMEOUT', '튜터가 바쁩니다.'], ['json', 'AI_INVALID_RESPONSE', 'AI 서버가 잘못된 응답을 반환했습니다.'],
     ['timeout', 'AI_TIMEOUT', '튜터가 바쁩니다.'], ['disconnect', 'AI_UNREACHABLE', 'AI 서버에 연결할 수 없습니다.'],
   ]) {
     mode = next;
-    await assert.rejects(client.generateQuestions({}), error => {
+    await assert.rejects((mode === 'timeout' ? timeoutClient : client).generateQuestions({}), error => {
       assert.deepEqual([error.code, error.reason, error.message], ['SERVICE_UNAVAILABLE', reason, message]);
       return true;
     });
