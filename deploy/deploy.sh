@@ -45,7 +45,50 @@ export ECR_REGISTRY BACKEND_TAG AI_TAG
 trap 'log "FAIL backend=$BACKEND_TAG ai=$AI_TAG (line $LINENO)"' ERR
 log "START backend=$BACKEND_TAG ai=$AI_TAG prev=${PREV_BACKEND_TAG:-none}/${PREV_AI_TAG:-none}"
 
-# 1) Parameter Store → env 파일 (root만 읽기)
+# 1) 후보 환경을 별도로 준비한다. 활성 환경은 검증과 이미지 pull 후에만 교체한다.
+ENV_WORK=$(mktemp -d "$BASE/.deploy-env.XXXXXX")
+ENV_FILES=(backend.env migrate.env ai.env)
+env_pending=0
+compose_attempted=0
+
+restore_env() {
+  local file
+  for file in "${ENV_FILES[@]}"; do
+    if [ -f "$ENV_WORK/previous/$file" ]; then
+      cp -p "$ENV_WORK/previous/$file" "$ENV_WORK/restore" &&
+        mv -f "$ENV_WORK/restore" "$BASE/env/$file" || return 1
+    else
+      rm -f "$BASE/env/$file" || return 1
+    fi
+  done
+}
+
+finish_deploy() {
+  local status=$?
+  trap - EXIT
+  if [ "$env_pending" -eq 1 ]; then
+    if ! restore_env; then
+      log "ROLLBACK ENV FAILED. Deployment staging retained for operator recovery."
+      exit 1
+    fi
+    if [ "$compose_attempted" -eq 1 ] && [ -n "$PREV_BACKEND_TAG" ] && [ -n "$PREV_AI_TAG" ]; then
+      if BACKEND_TAG=$PREV_BACKEND_TAG AI_TAG=$PREV_AI_TAG \
+        "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180; then
+        log "ROLLBACK to backend=$PREV_BACKEND_TAG ai=$PREV_AI_TAG (previous env restored)"
+      else
+        log "ROLLBACK CONTAINERS FAILED backend=$PREV_BACKEND_TAG ai=$PREV_AI_TAG"
+      fi
+    fi
+  fi
+  rm -rf -- "$ENV_WORK"
+  exit "$status"
+}
+trap finish_deploy EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+mkdir "$ENV_WORK/candidate" "$ENV_WORK/previous"
+
+# Parameter Store → root만 읽을 수 있는 후보 파일
 load_env() {
   local path=$1 out=$2
   aws ssm get-parameters-by-path --region "$REGION" --path "$path" --recursive --with-decryption \
@@ -54,13 +97,13 @@ load_env() {
   [ -s "$out.tmp" ] || { rm -f "$out.tmp"; echo "$path 에서 값을 읽지 못했어요"; return 1; }
   chmod 600 "$out.tmp" && mv "$out.tmp" "$out"
 }
-load_env /leren/prod/backend/ "$BASE/env/backend.env"
-load_env /leren/prod/migrate/ "$BASE/env/migrate.env"
-load_env /leren/prod/ai/      "$BASE/env/ai.env"
+load_env /leren/prod/backend/ "$ENV_WORK/candidate/backend.env"
+load_env /leren/prod/migrate/ "$ENV_WORK/candidate/migrate.env"
+load_env /leren/prod/ai/      "$ENV_WORK/candidate/ai.env"
 
 # 1-1) 카카오 로그인 필수 설정 확인. 없거나 맞지 않으면 마이그레이션·컨테이너 교체 전에 중단 (기존 서버 유지)
 check_backend_env() {
-  local f=$BASE/env/backend.env key missing=()
+  local f=$ENV_WORK/candidate/backend.env key missing=()
   for key in KAKAO_REST_API_KEY KAKAO_CLIENT_SECRET KAKAO_ALLOWED_REDIRECT_URIS KAKAO_OAUTH_CALLBACK_URL \
              KAKAO_APP_DEEP_LINK KAKAO_ALLOWED_APP_DEEP_LINKS KAKAO_OAUTH_STORE_MODE KAKAO_WEB_RETURN_URL; do
     grep -q "^${key}=." "$f" || missing+=("$key")
@@ -77,7 +120,7 @@ check_backend_env || exit 1
 # 1-2) AI 운영 필수 설정 확인. 튜터·문제 생성 모델은 공통 LLM_MODEL에 맡기지 않고 전용 값으로 명시해야 함
 #      없거나 맞지 않으면 마이그레이션·컨테이너 교체 전에 중단 (기존 서버 유지)
 check_ai_env() {
-  local f=$BASE/env/ai.env key missing=()
+  local f=$ENV_WORK/candidate/ai.env key missing=()
   for key in ENVIRONMENT INTERNAL_API_TOKEN OPENROUTER_API_KEY DATABASE_URL VECTOR_STORE_SCHEMA \
              TUTOR_LLM_MODEL QUESTION_GENERATION_LLM_MODEL; do
     grep -q "^${key}=." "$f" || missing+=("$key")
@@ -89,7 +132,7 @@ check_ai_env() {
     || { log "FAIL /leren/prod/ai/VECTOR_STORE_SCHEMA는 ai여야 해요"; return 1; }
   # 내부 토큰은 값을 출력하지 않고 두 파일이 같은지만 비교
   [ "$(grep -m1 '^INTERNAL_API_TOKEN=' "$f" | cut -d= -f2-)" = \
-    "$(grep -m1 '^FASTAPI_INTERNAL_TOKEN=' "$BASE/env/backend.env" | cut -d= -f2-)" ] \
+    "$(grep -m1 '^FASTAPI_INTERNAL_TOKEN=' "$ENV_WORK/candidate/backend.env" | cut -d= -f2-)" ] \
     || { log "FAIL backend/FASTAPI_INTERNAL_TOKEN과 ai/INTERNAL_API_TOKEN이 달라요"; return 1; }
 }
 check_ai_env || exit 1
@@ -108,6 +151,16 @@ docker pull -q "$ECR_REGISTRY/leren-ai:$AI_TAG"
 
 COMPOSE=(docker compose -f "$COMPOSE_FILE")
 
+for file in "${ENV_FILES[@]}"; do
+  if [ -f "$BASE/env/$file" ]; then
+    cp -p "$BASE/env/$file" "$ENV_WORK/previous/$file"
+  fi
+done
+env_pending=1
+for file in "${ENV_FILES[@]}"; do
+  mv -f "$ENV_WORK/candidate/$file" "$BASE/env/$file"
+done
+
 # 4) DB 마이그레이션 (백엔드 버전이 바뀔 때만). 실패하면 여기서 멈추고 기존 컨테이너는 그대로
 if [ "${SKIP_MIGRATE:-0}" != 1 ] && [ "$BACKEND_TAG" != "$PREV_BACKEND_TAG" ]; then
   log "MIGRATE backend=$BACKEND_TAG"
@@ -115,20 +168,18 @@ if [ "${SKIP_MIGRATE:-0}" != 1 ] && [ "$BACKEND_TAG" != "$PREV_BACKEND_TAG" ]; t
 fi
 
 # 5) 컨테이너 교체 → 헬스체크 통과까지 대기. 실패하면 이전 버전으로 되돌림
+compose_attempted=1
 if ! "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180; then
   log "UNHEALTHY backend=$BACKEND_TAG ai=$AI_TAG"
   "${COMPOSE[@]}" ps || true
-  if [ -n "$PREV_BACKEND_TAG" ] && [ -n "$PREV_AI_TAG" ]; then
-    BACKEND_TAG=$PREV_BACKEND_TAG AI_TAG=$PREV_AI_TAG \
-      "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180 \
-      && log "ROLLBACK to backend=$PREV_BACKEND_TAG ai=$PREV_AI_TAG"
-  fi
   exit 1
 fi
 
 # 6) 기록
-printf 'BACKEND_TAG=%s\nAI_TAG=%s\n' "$BACKEND_TAG" "$AI_TAG" > "$STATE"
-chmod 644 "$STATE"
+printf 'BACKEND_TAG=%s\nAI_TAG=%s\n' "$BACKEND_TAG" "$AI_TAG" > "$ENV_WORK/state"
+chmod 644 "$ENV_WORK/state"
+mv -f "$ENV_WORK/state" "$STATE"
+env_pending=0
 
 # 6-1) 실제 적용된 AI 모델 기록 (deploy.log에서 배포별 모델 추적용). 확인에 실패해도 배포 결과는 바꾸지 않음
 MODELS=$("${COMPOSE[@]}" exec -T ai python -c "from app.core.config import get_settings as g; s=g(); t=s.for_tutor(); q=s.for_question_generation(); print(f'env={s.environment} tutor={t.llm_model} fallback={s.tutor_fallback_llm_model if s.tutor_fallback_enabled else None} qg={q.llm_model} embed={s.embedding_model}')" 2>/dev/null || echo "확인 실패")
