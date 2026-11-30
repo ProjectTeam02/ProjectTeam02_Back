@@ -3,8 +3,8 @@
 #   사용법: sudo bash /opt/leren/deploy/deploy.sh <백엔드 태그|current> <AI 태그|current>
 #   예시  : sudo bash /opt/leren/deploy/deploy.sh 1a2b3c4d5e6f current   # 백엔드만 새 버전, AI는 그대로
 #   옵션  : SKIP_MIGRATE=1  마이그레이션 건너뛰기 / API_HOST_PORT=3000  ALB가 보는 호스트 포트
-# 순서: Parameter Store → env 파일 → 필수 설정 검사 → ECR pull → 마이그레이션 → 컨테이너 교체·헬스체크
-#       → 실패하면 이전 버전으로 자동 복귀 → 기록(/opt/leren/deploy.log, current.env)
+# 순서: Parameter Store → env 파일 → 필수 설정 검사(백엔드·AI) → ECR pull → 마이그레이션 → 컨테이너 교체·헬스체크
+#       → 실패하면 이전 버전으로 자동 복귀 → 기록(/opt/leren/deploy.log, current.env, 적용 모델 MODELS 줄)
 set -Eeuo pipefail
 umask 077
 
@@ -74,6 +74,26 @@ check_backend_env() {
 }
 check_backend_env || exit 1
 
+# 1-2) AI 운영 필수 설정 확인. 튜터·문제 생성 모델은 공통 LLM_MODEL에 맡기지 않고 전용 값으로 명시해야 함
+#      없거나 맞지 않으면 마이그레이션·컨테이너 교체 전에 중단 (기존 서버 유지)
+check_ai_env() {
+  local f=$BASE/env/ai.env key missing=()
+  for key in ENVIRONMENT INTERNAL_API_TOKEN OPENROUTER_API_KEY DATABASE_URL VECTOR_STORE_SCHEMA \
+             TUTOR_LLM_MODEL QUESTION_GENERATION_LLM_MODEL; do
+    grep -q "^${key}=." "$f" || missing+=("$key")
+  done
+  [ ${#missing[@]} -eq 0 ] || { log "FAIL Parameter Store /leren/prod/ai/ 필수 값 없음: ${missing[*]}"; return 1; }
+  grep -qx 'ENVIRONMENT=production' "$f" \
+    || { log "FAIL /leren/prod/ai/ENVIRONMENT는 운영에서 production이어야 해요"; return 1; }
+  grep -qx 'VECTOR_STORE_SCHEMA=ai' "$f" \
+    || { log "FAIL /leren/prod/ai/VECTOR_STORE_SCHEMA는 ai여야 해요"; return 1; }
+  # 내부 토큰은 값을 출력하지 않고 두 파일이 같은지만 비교
+  [ "$(grep -m1 '^INTERNAL_API_TOKEN=' "$f" | cut -d= -f2-)" = \
+    "$(grep -m1 '^FASTAPI_INTERNAL_TOKEN=' "$BASE/env/backend.env" | cut -d= -f2-)" ] \
+    || { log "FAIL backend/FASTAPI_INTERNAL_TOKEN과 ai/INTERNAL_API_TOKEN이 달라요"; return 1; }
+}
+check_ai_env || exit 1
+
 # 2) RDS 인증서 (없을 때만 내려받기)
 if [ ! -s "$RDS_CA" ]; then
   curl -fsSL "$RDS_CA_URL" -o "$RDS_CA.tmp" && mv "$RDS_CA.tmp" "$RDS_CA"
@@ -109,6 +129,10 @@ fi
 # 6) 기록
 printf 'BACKEND_TAG=%s\nAI_TAG=%s\n' "$BACKEND_TAG" "$AI_TAG" > "$STATE"
 chmod 644 "$STATE"
+
+# 6-1) 실제 적용된 AI 모델 기록 (deploy.log에서 배포별 모델 추적용). 확인에 실패해도 배포 결과는 바꾸지 않음
+MODELS=$("${COMPOSE[@]}" exec -T ai python -c "from app.core.config import get_settings as g; s=g(); t=s.for_tutor(); q=s.for_question_generation(); print(f'env={s.environment} tutor={t.llm_model} fallback={s.tutor_fallback_llm_model if s.tutor_fallback_enabled else None} qg={q.llm_model} embed={s.embedding_model}')" 2>/dev/null || echo "확인 실패")
+log "MODELS ai=$AI_TAG $MODELS"
 
 # 7) 정리: 저장소별로 현재·직전 이미지만 남기기
 for repo in leren-backend leren-ai; do
