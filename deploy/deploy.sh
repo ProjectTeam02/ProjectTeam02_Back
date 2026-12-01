@@ -63,6 +63,21 @@ restore_env() {
   done
 }
 
+wait_for_readiness() {
+  local phase=$1 status deadline=$((SECONDS + 60))
+  local url="http://127.0.0.1:${API_HOST_PORT:-3000}/api/v1/health/ready"
+  while (( SECONDS < deadline )); do
+    if status=$(curl --silent --noproxy '*' --output /dev/null --write-out '%{http_code}' --max-time 3 "$url") &&
+      [ "$status" = 200 ]; then
+      log "READY phase=$phase (database and FastAPI connected)"
+      return 0
+    fi
+    sleep 2
+  done
+  log "NOT READY phase=$phase (last HTTP status: ${status:-none})"
+  return 1
+}
+
 finish_deploy() {
   local status=$?
   trap - EXIT
@@ -72,9 +87,14 @@ finish_deploy() {
       exit 1
     fi
     if [ "$compose_attempted" -eq 1 ] && [ -n "$PREV_BACKEND_TAG" ] && [ -n "$PREV_AI_TAG" ]; then
+      # A running but unhealthy container can be reused when its tag and config are unchanged.
       if BACKEND_TAG=$PREV_BACKEND_TAG AI_TAG=$PREV_AI_TAG \
-        "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180; then
-        log "ROLLBACK to backend=$PREV_BACKEND_TAG ai=$PREV_AI_TAG (previous env restored)"
+        "${COMPOSE[@]}" up -d --remove-orphans --force-recreate --wait --wait-timeout 180; then
+        if wait_for_readiness rollback; then
+          log "ROLLBACK to backend=$PREV_BACKEND_TAG ai=$PREV_AI_TAG (previous env restored)"
+        else
+          log "ROLLBACK READINESS FAILED backend=$PREV_BACKEND_TAG ai=$PREV_AI_TAG"
+        fi
       else
         log "ROLLBACK CONTAINERS FAILED backend=$PREV_BACKEND_TAG ai=$PREV_AI_TAG"
       fi
@@ -172,6 +192,9 @@ compose_attempted=1
 if ! "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180; then
   log "UNHEALTHY backend=$BACKEND_TAG ai=$AI_TAG"
   "${COMPOSE[@]}" ps || true
+  exit 1
+fi
+if ! wait_for_readiness candidate; then
   exit 1
 fi
 
