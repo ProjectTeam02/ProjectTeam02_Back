@@ -11,7 +11,21 @@ set -euo pipefail
 case "${0##*/}" in
   id) echo 0 ;;
   flock) ;;
-  curl) echo '{"status":"UP"}' ;;
+  curl)
+    case "${*: -1}" in
+      */api/v1/health/ready)
+        phase=$(awk 'END {print $3}' "$BASEDIR/events")
+        if [ "$CASE" = rollback_readiness_failure ] ||
+          { [ "$CASE" = candidate_readiness_failure ] && [ "$phase" = candidate ]; }; then
+          printf 503
+        else
+          printf 200
+        fi
+        ;;
+      */health) echo '{"status":"UP"}' ;;
+      *) exit 1 ;;
+    esac
+    ;;
   aws)
     if [ "$1" = ecr ]; then echo fixture; exit 0; fi
     while [ "$1" != --path ]; do shift; done
@@ -51,6 +65,9 @@ case "${0##*/}" in
             printf '%s %s %s\n' "$BACKEND_TAG" "$AI_TAG" "$phase" >> "$BASEDIR/events"
             case "$CASE" in
               unhealthy|unhealthy_tags) [ "$phase" = previous ] ;;
+              unhealthy_ai_only)
+                [ "$phase" = previous ] && [[ " $* " == *' --force-recreate '* ]]
+                ;;
             esac
             ;;
         esac
@@ -72,9 +89,14 @@ run_case() {
   printf 'BACKEND_TAG=oldbe\nAI_TAG=oldai\n' > "$BASEDIR/current.env"
   for kind in backend migrate ai; do printf 'PREVIOUS=%s\n' "$kind" > "$BASEDIR/env/$kind.env"; done
   if [ "$CASE" = unhealthy ]; then tag=current; aitag=current; fi
-  # Redirect the script's hard-coded paths solely in the temporary fixture copy.
+  case "$CASE" in
+    unhealthy_ai_only|candidate_readiness_failure|rollback_readiness_failure) tag=current ;;
+  esac
+  # Redirect paths and shorten readiness retries only in the temporary fixture copy.
   sed -e "s|^BASE=/opt/leren$|BASE='$BASEDIR'|" \
-      -e "s|/var/lock/leren-deploy.lock|$BASEDIR/deploy.lock|" "$script" > "$BASEDIR/deploy/deploy.sh"
+      -e "s|/var/lock/leren-deploy.lock|$BASEDIR/deploy.lock|" \
+      -e 's/SECONDS + 60/SECONDS + 1/' -e 's/^    sleep 2$/    sleep 0.1/' \
+      "$script" > "$BASEDIR/deploy/deploy.sh"
   local skip_migrate=0
   if [ "$CASE" = unhealthy_tags ]; then skip_migrate=1; fi
   SKIP_MIGRATE="$skip_migrate" bash "$BASEDIR/deploy/deploy.sh" "$tag" "$aitag" > "$BASEDIR/test.log" 2>&1 || status=$?
@@ -99,8 +121,28 @@ run_case() {
     unhealthy_tags)
       printf 'newbe newai candidate\noldbe oldai previous\n' | diff -u - "$BASEDIR/events"
       ;;
+    unhealthy_ai_only|candidate_readiness_failure|rollback_readiness_failure)
+      printf 'oldbe newai candidate\noldbe oldai previous\n' | diff -u - "$BASEDIR/events"
+      case "$CASE" in
+        unhealthy_ai_only)
+          grep -q 'UNHEALTHY backend=oldbe ai=newai' "$BASEDIR/test.log"
+          grep -q 'ROLLBACK to backend=oldbe ai=oldai' "$BASEDIR/test.log"
+          ;;
+        candidate_readiness_failure)
+          grep -q 'NOT READY phase=candidate (last HTTP status: 503)' "$BASEDIR/test.log"
+          grep -q 'READY phase=rollback (database and FastAPI connected)' "$BASEDIR/test.log"
+          grep -q 'ROLLBACK to backend=oldbe ai=oldai' "$BASEDIR/test.log"
+          ;;
+        rollback_readiness_failure)
+          grep -q 'ROLLBACK READINESS FAILED backend=oldbe ai=oldai' "$BASEDIR/test.log"
+          ! grep -q 'ROLLBACK to' "$BASEDIR/test.log"
+          ;;
+      esac
+      ! grep -q 'DONE backend=' "$BASEDIR/test.log"
+      ;;
     success)
       printf 'migrate\nnewbe newai candidate\n' | diff -u - "$BASEDIR/events"
+      grep -q 'READY phase=candidate (database and FastAPI connected)' "$BASEDIR/test.log"
       ;;
   esac
   ! compgen -G "$BASEDIR/.deploy-env.*" > /dev/null
@@ -112,4 +154,7 @@ run_case pull_failure 1
 run_case migration_failure 1
 run_case unhealthy 1
 run_case unhealthy_tags 1
+run_case unhealthy_ai_only 1
+run_case candidate_readiness_failure 1
+run_case rollback_readiness_failure 1
 run_case success 0
