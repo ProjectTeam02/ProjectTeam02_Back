@@ -151,7 +151,7 @@ module.exports = {
     BossAttempt: { allOf: [{ $ref: '#/components/schemas/NormalStageAttempt' }, { type: 'object', properties: {
       bossCombat: bossCombatSchema(bossCombatProperties),
     } }] },
-    BossAnswer: { allOf: [{ $ref: '#/components/schemas/NormalStageAnswer' }, { type: 'object', properties: {
+    BossAnswer: { allOf: [{ $ref: '#/components/schemas/QuizAnswer' }, { type: 'object', properties: {
       bossCombat: bossCombatSchema({ ...bossCombatProperties, isBonusQuestion: { type: 'boolean' }, criticalTriggered: { type: 'boolean' } }),
     } }] },
   },

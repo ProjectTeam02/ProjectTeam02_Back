@@ -50,6 +50,7 @@ conceptId는 백엔드에서 유효한 개념인지 확인하고 유지한다. F
 
 - `question` → `questionText`.
 - `choices` 문자열 배열 → 선택지 객체. `correctAnswerIndex`는 0~3이고 `baseOrder`는 1~4.
+- 이 FastAPI 응답 규격에서 `choices`는 문자열 배열이므로 선택지별 피드백을 제공하지 않는다. AI·DB 담당자가 검수한 피드백을 포함한 배치는 내부 초안 적재 API의 `choices[].feedbackText`로 전달한다. 자동 생성 경로에서도 받으려면 AI·Backend의 응답 스키마와 매핑을 함께 변경해야 한다. [초안 적재 계약](issue40-question-draft-import.md)
 - `EASY/MEDIUM/HARD` → `BEGINNER/INTERMEDIATE/ADVANCED`.
 - AI `questionType`은 개념/비교/상황/응용 분류. DB `questionType`은 선택형식이므로
   `MULTIPLE_CHOICE`로 저장하고 원본 분류/learningObjective/검증 이력/promptVersions는

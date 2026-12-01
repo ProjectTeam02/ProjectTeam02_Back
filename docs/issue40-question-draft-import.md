@@ -25,15 +25,17 @@
   "difficulty": "BEGINNER",
   "sourceDocumentIds": ["bok2026-0161"],
   "choices": [
-    {"text": "생산에 들어간 비용", "isCorrect": false},
+    {"text": "생산에 들어간 비용", "isCorrect": false, "feedbackText": "생산 비용과 포기한 최선의 대안 가치는 서로 다른 개념입니다."},
     {"text": "포기한 대안 중 가장 가치 있는 것", "isCorrect": true},
-    {"text": "물가 상승률", "isCorrect": false},
+    {"text": "물가 상승률", "isCorrect": false, "feedbackText": null},
     {"text": "은행 대출 이자", "isCorrect": false}
   ]
 }
 ```
 
 `conceptId`는 예시 UUID다. **로컬 DB의 실제 conceptId로 바꾸지 않으면 404가 반환된다.**
+
+`choices[].feedbackText`는 선택 사항이다. 생략하거나 `null`이면 DB의 기존 `content.question_choices.feedback_text`에 `NULL`을 저장한다. 문자열은 양끝 공백을 제거한 뒤 1~255자여야 하며, 공백만 있거나 길이를 넘으면 422다. 검수된 오답 이유를 실제 선택지 객체에 붙여 저장하고 문항의 공통 해설은 `explanation`으로 전달한다. 승인·공개·Stage 배정 이후 일반 Stage 채점 응답의 `choiceFeedbacks`에 해당 문항의 보기 네 개가 포함된다. 정답 보기의 `feedbackText`는 `null`이다. 과거 응시의 피드백을 보존하려면 새 문항 버전을 등록한다.
 
 성공 시 `201` + `{ "success": true, "data": { "questionId", "questionCode", "conceptId", "status": "GENERATED", "choiceCount": 4, "sourceDocumentIds" } }`.
 

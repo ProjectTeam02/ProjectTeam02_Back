@@ -45,6 +45,7 @@ test('Boss question bank and combat against isolated Express and PostgreSQL', { 
       questionText: '문항', explanation: '문항 해설', generatedBy: 'MANUAL', status });
     await save(E.QuestionChoice, Array.from({ length: choiceCount }, (_, index) => ({
       questionId: row.questionId, baseOrder: index + 1, choiceText: `보기 ${index + 1}`, isCorrect: index === 0,
+      feedbackText: index === 1 ? 'Boss 회귀 검증용 오답 피드백' : null,
     })));
     return row.questionId;
   }
@@ -331,6 +332,8 @@ test('Boss question bank and combat against isolated Express and PostgreSQL', { 
         } else {
           result = data(await request(path, player, requestBody), 201);
         }
+        assert.equal(Object.hasOwn(result, 'choiceFeedbacks'), false);
+        assert.equal(JSON.stringify(result).includes('Boss 회귀 검증용 오답 피드백'), false);
         assert.equal(result.hpBefore, index === 0 ? 6 : scenario.hp[index - 1]);
         assert.equal(result.hpAfter, scenario.hp[index]);
         assert.equal(result.submittedCount, order);

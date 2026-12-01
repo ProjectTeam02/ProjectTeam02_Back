@@ -17,7 +17,10 @@ module.exports = {
           type: 'object', required: ['text', 'isCorrect'], properties: {
             text: { type: 'string', maxLength: 500 },
             isCorrect: { type: 'boolean' },
-            feedbackText: { type: 'string', nullable: true, maxLength: 255 },
+            feedbackText: { type: 'string', nullable: true, minLength: 1, maxLength: 255,
+              description: '선택 사항. null 또는 생략 가능. 문자열은 양끝 공백을 제거한 뒤 1~255자여야 합니다. 일반 Stage 채점 후 해당 문항의 오답 보기 피드백을 표시합니다.',
+              example: '포기한 모든 대안의 가치를 더하지 않습니다.',
+            },
           },
         } },
       },
