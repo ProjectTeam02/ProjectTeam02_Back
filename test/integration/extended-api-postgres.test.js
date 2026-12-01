@@ -17,7 +17,7 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
     UserSetting, AiConversation } = require('@leren/database');
   const env = require('../../src/config/env');
   const previous = { ...db.options };
-  const secrets = { jwtAccessSecret: env.jwtAccessSecret, jwtRefreshSecret: env.jwtRefreshSecret };
+  const secrets = { jwtAccessSecret: env.jwtAccessSecret, jwtRefreshSecret: env.jwtRefreshSecret, questionImportApiKey: env.questionImportApiKey };
   const { issueAccessToken, hashToken } = require('../../src/common/utils/token.util');
   const { hashPassword } = require('../../src/common/utils/password.util');
   let server;
@@ -97,8 +97,8 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
 
   server = await listenTestServer(require('../../src/app'));
   const base = `http://127.0.0.1:${server.address().port}`;
-  async function request(route, { method = 'GET', body, auth = true, query = '', requestToken = token } = {}) {
-    const requestHeaders = auth ? { authorization: `Bearer ${requestToken}` } : {};
+  async function request(route, { method = 'GET', body, auth = true, query = '', requestToken = token, extraHeaders } = {}) {
+    const requestHeaders = { ...(auth ? { authorization: `Bearer ${requestToken}` } : {}), ...extraHeaders };
     const headers = body === undefined ? requestHeaders : { 'content-type': 'application/json', ...requestHeaders };
     const response = await fetch(base + route + query, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
@@ -223,6 +223,7 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
     questionId: reviewAnswer.questionId, choiceId: questions[0].choices[0].choiceId, submissionId: reviewAnswer.submissionId,
   } }));
   assert.equal(duplicateReviewAnswer.result.duplicate, true);
+  assert.equal(Object.hasOwn(duplicateReviewAnswer, 'choiceFeedbacks'), false);
   assert.equal(duplicateReviewAnswer.submittedCount, reviewAnswerResult.submittedCount);
   ok(await request(`/api/v1/review-attempts/${reviewAttempt.reviewAttemptId}`));
 
@@ -428,6 +429,150 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
       db.subscribers.splice(db.subscribers.indexOf(subscriber), 1);
     }
     assert.equal(await conversations.countBy({ userId: otherUser.userId }), before);
+  });
+
+  await t.test('normal choice feedback persists through import and returns four graded choices after submission', async () => {
+    const api = (route, options) => request('/api/v1' + route, options);
+    const feedbackTopic = await db.getRepository(Topic).save({ topicCode: `FB-${suffix}`,
+      topicNo: 24000 + parseInt(suffix, 16) % 3000, title: '피드백 검증 지역', status: 'PUBLISHED' });
+    const feedbackConcept = await db.getRepository(Concept).save({ topicId: feedbackTopic.topicId,
+      conceptCode: `FB-C-${suffix}`, title: '기회비용', status: 'PUBLISHED' });
+    const stage = await db.getRepository(Stage).save({ topicId: feedbackTopic.topicId, stageCode: `FB-S-${suffix}`,
+      stageNo: 1, stageType: 'NORMAL', title: '선택지 피드백 검증', maxQuestionCount: 3, requiredCorrectCount: 2,
+      initialMonsterHp: 2, rewardTotalExp: 30, rewardEconomyExp: 20, rewardCoin: 50, status: 'PUBLISHED' });
+
+    const correctFeedback = '정답 보기에 저장된 문구';
+    const wrongB = '선택한 대안 자체의 가치는 기회비용이 아닙니다.';
+    const wrongC = '포기한 대안의 가치를 모두 더하지 않습니다.';
+    const nextFeedback = '다음 문항의 공개 전 피드백';
+    const explanation = '기회비용은 포기한 대안 중 가장 가치가 큰 것의 가치입니다.';
+    env.questionImportApiKey = randomBytes(24).toString('hex');
+    const draft = ok(await api('/internal/questions/drafts', { method: 'POST', auth: false,
+      extraHeaders: { 'x-question-import-key': env.questionImportApiKey }, body: {
+        conceptId: feedbackConcept.conceptId, questionText: '기회비용은 무엇인가요?', explanation,
+        sourceDocumentIds: ['fixture-economics'], choices: [
+          { text: '가장 가치 있는 포기한 대안', isCorrect: true, feedbackText: correctFeedback },
+          { text: '선택한 대안의 가치', isCorrect: false, feedbackText: ` ${wrongB} ` },
+          { text: '포기한 대안의 가치의 합', isCorrect: false, feedbackText: wrongC },
+          { text: '가장 가치가 낮은 포기한 대안', isCorrect: false, feedbackText: null },
+        ],
+      } }), 201);
+    const questionId = draft.questionId;
+    const [a, b, c, d] = await choiceRepo.find({ where: { questionId }, order: { baseOrder: 'ASC' } });
+    assert.deepEqual([a, b, c, d].map(choice => choice.feedbackText), [correctFeedback, wrongB, wrongC, null]);
+    assert.equal((await questionRepo.findOneByOrFail({ questionId })).status, 'GENERATED');
+    await questionRepo.update(questionId, { status: 'PUBLISHED' });
+    // Direct legacy seed can have blank text even though draft validation rejects it.
+    await choiceRepo.update(d.choiceId, { feedbackText: ' \t ' });
+    const expectedFeedbacks = [
+      { choiceId: a.choiceId, isCorrect: true, feedbackText: null },
+      { choiceId: b.choiceId, isCorrect: false, feedbackText: wrongB },
+      { choiceId: c.choiceId, isCorrect: false, feedbackText: wrongC },
+      { choiceId: d.choiceId, isCorrect: false, feedbackText: null },
+    ];
+
+    const legacy = [];
+    for (let order = 2; order <= 3; order += 1) {
+      const q = await questionRepo.save({ questionCode: `FB-Q-${suffix}-${order}`, conceptId: feedbackConcept.conceptId,
+        questionText: `기존 형식 문항 ${order}`, explanation: '기존 문항 공통 해설', generatedBy: 'MANUAL', status: 'PUBLISHED' });
+      const saved = await choiceRepo.save([1, 2, 3, 4].map(baseOrder => ({ questionId: q.questionId, baseOrder,
+        choiceText: `보기 ${baseOrder}`, isCorrect: baseOrder === 1, feedbackText: order === 3 && baseOrder === 2 ? nextFeedback : null })));
+      legacy.push({ questionId: q.questionId, correct: saved[0].choiceId, wrong: saved[1].choiceId, choices: saved });
+    }
+    await stageQuestionRepo.save([questionId, ...legacy.map(q => q.questionId)].map((id, index) => ({
+      stageId: stage.stageId, questionId: id, questionOrder: index + 1,
+    })));
+
+    const start = mode => api(`/stages/${stage.stageId}/attempts`, { method: 'POST', body: { mode } });
+    const submit = (attemptId, q, choiceId, key, requestToken) => api(`/quizzes/${q}/submit`, {
+      method: 'POST', requestToken, body: { attemptId, choiceId }, extraHeaders: { 'Idempotency-Key': key },
+    });
+    const hidden = payload => {
+      const value = JSON.stringify(payload);
+      for (const secret of ['feedbackText', 'choiceFeedbacks', 'selectedChoiceFeedback', correctFeedback, wrongB, wrongC, nextFeedback]) {
+        assert.equal(value.includes(secret), false, secret);
+      }
+    };
+    const initial = await start('START');
+    const { attemptId } = ok(initial, 201);
+    hidden(initial.body);
+    for (const result of await Promise.all([
+      api(`/stages/${stage.stageId}`), api(`/quizzes/generate?conceptId=${feedbackConcept.conceptId}`),
+      api(`/attempts/${attemptId}/current-question`), api(`/quizzes/attempts/${attemptId}`), start('START'),
+    ])) hidden(ok(result));
+    assert.equal((await submit(attemptId, questionId, legacy[0].correct, 'different-question')).status, 422);
+    assert.equal((await submit(attemptId, questionId, randomUUID(), 'unknown-choice')).status, 422);
+    assert.equal((await submit(attemptId, questionId, b.choiceId, 'foreign-attempt', otherToken)).status, 404);
+
+    const wrongResponse = await submit(attemptId, questionId, b.choiceId, 'original');
+    const wrong = ok(wrongResponse, 201);
+    assert.equal(wrong.isCorrect, false);
+    assert.deepEqual(wrong.choiceFeedbacks, expectedFeedbacks);
+    assert.equal(Object.hasOwn(wrong, 'selectedChoiceFeedback'), false);
+    assert.equal(wrong.explanation, explanation);
+    hidden(wrong.nextQuestion);
+    assert.ok(wrong.nextQuestion.choices.every(choice => !Object.hasOwn(choice, 'isCorrect')));
+    const wrongItem = await db.getRepository(ReviewItem).findOneByOrFail({ userId: user.userId, latestQuestionId: questionId });
+    assert.equal(wrongItem.wrongCount, 1);
+    ok(await api(`/questions/${questionId}/bookmark`, { method: 'PUT' }));
+    const bookmarked = ok(await api('/reviews/items?source=BOOKMARK'));
+    assert.ok(bookmarked.items.some(item => item.questionId === questionId));
+    hidden(bookmarked);
+    const [second, third] = legacy;
+    ok(await submit(attemptId, second.questionId, second.correct, 'second'), 201);
+    const passed = ok(await submit(attemptId, third.questionId, third.correct, 'third'), 201);
+    assert.deepEqual([passed.status, passed.hpAfter, passed.rewardGranted], ['PASSED', 0, true]);
+    const oldQuestion = await questionRepo.findOneByOrFail({ questionId });
+    const newerVersion = await questionRepo.save({ questionCode: oldQuestion.questionCode, version: 2,
+      conceptId: feedbackConcept.conceptId, questionText: '새 버전 문항', explanation: '새 버전 해설',
+      generatedBy: 'MANUAL', status: 'REVIEW_PENDING', supersedesQuestionId: questionId });
+    await choiceRepo.save({ questionId: newerVersion.questionId, baseOrder: 1, choiceText: '새 버전 보기',
+      isCorrect: false, feedbackText: '새 버전 전용 피드백' });
+    assert.deepEqual(ok(await submit(attemptId, questionId, b.choiceId, 'original'), 201), { ...wrong, duplicate: true });
+    for (const key of ['original', 'different-key']) {
+      const blocked = await submit(attemptId, questionId, c.choiceId, key);
+      assert.equal(blocked.status, 409);
+      hidden(blocked.body);
+    }
+    assert.equal(await db.getRepository(ExpLedger).countBy({ userId: user.userId, sourceStageId: stage.stageId }), 1);
+    assert.equal(await db.getRepository(CoinLedger).countBy({ userId: user.userId, refId: stage.stageId }), 1);
+    assert.equal((await db.getRepository(ReviewItem).findOneByOrFail({ reviewItemId: wrongItem.reviewItemId })).wrongCount, 1);
+
+    const retry = async () => ok(await start('RETRY'), 201).attemptId;
+    const cAttempt = await retry();
+    const modernBody = { questionId, choiceId: c.choiceId, submissionId: randomUUID() };
+    const modern = body => api(`/attempts/${cAttempt}/answers`, { method: 'POST', body });
+    const differentWrong = ok(await modern(modernBody), 201);
+    assert.equal(differentWrong.choiceId, c.choiceId);
+    assert.deepEqual(differentWrong.choiceFeedbacks, expectedFeedbacks);
+    assert.deepEqual(ok(await modern(modernBody), 201), { ...differentWrong, duplicate: true });
+    assert.equal((await modern({ ...modernBody, choiceId: b.choiceId })).status, 409);
+    const missingResponse = await submit(cAttempt, second.questionId, second.wrong, 'legacy-missing');
+    const missing = ok(missingResponse, 201);
+    assert.deepEqual(missing.choiceFeedbacks, second.choices.map(choice => ({ choiceId: choice.choiceId,
+      isCorrect: choice.isCorrect, feedbackText: null })));
+    assert.equal(missing.isCorrect, false);
+    assert.equal(missing.explanation, '기존 문항 공통 해설');
+    hidden(missing.nextQuestion);
+    assert.ok(missing.nextQuestion.choices.every(choice => !Object.hasOwn(choice, 'isCorrect')));
+    ok(await submit(cAttempt, third.questionId, third.correct, 'finish'), 201);
+
+    const blankAttempt = await retry();
+    const blank = ok(await submit(blankAttempt, questionId, d.choiceId, 'blank'), 201);
+    assert.equal(blank.choiceFeedbacks.find(choice => choice.choiceId === d.choiceId).feedbackText, null);
+    ok(await submit(blankAttempt, second.questionId, second.correct, 'blank-second'), 201);
+    const replayPass = ok(await submit(blankAttempt, third.questionId, third.correct, 'blank-third'), 201);
+    assert.equal(replayPass.rewardGranted, false);
+    const correctResponse = await submit(await retry(), questionId, a.choiceId, 'correct');
+    const correct = ok(correctResponse, 201);
+    assert.equal(correct.isCorrect, true);
+    assert.deepEqual(correct.choiceFeedbacks, expectedFeedbacks);
+    assert.equal(correct.explanation, explanation);
+    if (options.feedbackEvidencePath) {
+      require('node:fs').writeFileSync(options.feedbackEvidencePath, JSON.stringify({
+        incorrect: wrongResponse.body, correct: correctResponse.body, incorrectWithoutFeedback: missingResponse.body,
+      }, null, 2));
+    }
   });
 
   await t.test('curriculum publication and archival keep exact version, unlock and history boundaries', async () => {

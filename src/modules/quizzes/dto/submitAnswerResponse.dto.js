@@ -11,6 +11,7 @@
  *   isCorrect       boolean
  *   score           number   정답 100, 오답 0
  *   explanation     string | null  문항 해설 (제출 후에만 공개)
+ *   choiceFeedbacks  array   일반 Stage에서 채점한 문항의 보기별 정오답과 피드백
  *   hpBefore        number
  *   hpAfter         number
  *   submittedCount  number   이 제출까지 푼 문항 수
@@ -26,8 +27,16 @@ function endReasonFor(status) {
   return null;
 }
 
+function choiceFeedbacks(choices) {
+  return choices.map(choice => ({
+    choiceId: choice.choiceId,
+    isCorrect: Boolean(choice.isCorrect),
+    feedbackText: choice.isCorrect ? null : choice.feedbackText?.trim() || null,
+  }));
+}
+
 function submitted({
-  attemptId, questionId, choiceId, isCorrect, explanation, hpBefore, hpAfter,
+  attemptId, questionId, choiceId, isCorrect, explanation, gradedChoices, hpBefore, hpAfter,
   submittedCount, correctCount, status, endReason, rewardGranted, duplicate = false, currentQuestion, bossCombat,
 }) {
   return {
@@ -37,6 +46,7 @@ function submitted({
     isCorrect: Boolean(isCorrect),
     score: isCorrect ? 100 : 0,
     explanation: explanation ?? null,
+    ...(gradedChoices !== undefined ? { choiceFeedbacks: choiceFeedbacks(gradedChoices) } : {}),
     hpBefore,
     hpAfter,
     submittedCount,
