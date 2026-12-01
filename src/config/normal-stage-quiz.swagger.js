@@ -5,7 +5,7 @@ const count = { type: 'integer', minimum: 0 };
 
 const question = {
   type: 'object', required: ['id', 'title', 'choices'],
-  description: '제출 전 응답에는 정답과 해설을 포함하지 않습니다.',
+  description: '제출 전 응답에는 정답, 해설, 선택지 피드백을 포함하지 않습니다.',
   properties: {
     id: uuid, title: { type: 'string' }, difficulty: { type: 'string', nullable: true }, conceptId: uuid,
     choices: { type: 'array', items: { type: 'object', required: ['id', 'label', 'content'], properties: {
@@ -81,6 +81,7 @@ const response = schema => ({
     success: { type: 'boolean', example: true }, data: schema,
   } } } },
 });
+const answerResponse = () => response({ $ref: '#/components/schemas/NormalStageAnswer' });
 const attemptId = { name: 'attemptId', in: 'path', required: true, schema: uuid };
 const sampleQuestion = {
   id: '123e4567-e89b-42d3-a456-426614174001', title: '기회비용은 무엇인가요?',
@@ -99,14 +100,48 @@ const sampleAttempt = {
   correctCount: 0, hp: 2, endReason: null, endedAt: null,
   rewardGranted: false, currentQuestion: sampleQuestion,
 };
+const sampleAnswer = {
+  attemptId: sampleAttempt.attemptId, quizId: sampleQuestion.id, choiceId: sampleQuestion.choices[0].id,
+  isCorrect: true, score: 100, explanation: '포기한 대안 중 가장 가치가 큰 것을 말합니다.',
+  choiceFeedbacks: sampleQuestion.choices.map((choice, index) => ({
+    choiceId: choice.id, isCorrect: index === 0,
+    feedbackText: index === 1 ? '포기한 대안들의 가치를 합산하지 않습니다.' : null,
+  })),
+  hpBefore: 1, hpAfter: 0, submittedCount: 2, correctCount: 2,
+  status: 'PASSED', endReason: 'MONSTER_DEFEATED', rewardGranted: true, nextQuestion: null,
+};
+const wrongAnswer = {
+  ...sampleAnswer, choiceId: sampleQuestion.choices[1].id, isCorrect: false, score: 0,
+  hpBefore: 1, hpAfter: 1, submittedCount: 3, correctCount: 1, status: 'FAILED',
+  endReason: 'QUESTIONS_EXHAUSTED', rewardGranted: false,
+};
+const answerExamples = {
+  correct: { summary: '정답', value: { success: true, data: sampleAnswer } },
+  incorrect: { summary: '오답과 보기별 피드백', value: { success: true, data: wrongAnswer } },
+  incorrectWithoutFeedback: { summary: '피드백이 저장되지 않은 오답', value: { success: true, data: {
+    ...wrongAnswer, choiceFeedbacks: wrongAnswer.choiceFeedbacks.map(choice => ({ ...choice, feedbackText: null })),
+  } } },
+};
 
 module.exports = {
+  answerResponse,
+  answerExamples,
   schemas: {
     NormalStageQuestion: question,
     NormalStageAttempt: attempt,
     NormalStageResult: result,
     NormalStageAnswerRequest: answerRequest,
-    NormalStageAnswer: answer,
+    QuizAnswer: answer,
+    NormalStageAnswer: {
+      ...answer, required: [...answer.required, 'choiceFeedbacks'],
+      properties: { ...answer.properties, choiceFeedbacks: {
+        type: 'array', minItems: 4, maxItems: 4, description: '채점된 문항의 보기 4개. 보기 순서대로 반환합니다.',
+        items: { type: 'object', required: ['choiceId', 'isCorrect', 'feedbackText'], properties: {
+          choiceId: uuid, isCorrect: { type: 'boolean' },
+          feedbackText: { type: 'string', nullable: true, description: '정답 보기, 미설정 및 공백 피드백은 null입니다.' },
+        } },
+      } },
+    },
     NormalStageAttemptDetails: attemptDetails,
     AbandonedLearningAttempt: abandoned,
   },
@@ -132,7 +167,7 @@ module.exports = {
       description: 'submissionId는 앱이 생성하는 UUID입니다. 같은 submissionId의 동일 요청은 duplicate=true로 원래 결과를 반환하며, 다른 답안에 재사용하면 409입니다.',
       parameters: [attemptId],
       requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/NormalStageAnswerRequest' } } } },
-      responses: { 201: response({ $ref: '#/components/schemas/NormalStageAnswer' }), 401: error, 404: error, 409: error, 422: error, 503: error },
+      responses: { 201: answerResponse(), 401: error, 404: error, 409: error, 422: error, 503: error },
     } },
     '/api/v1/attempts/{attemptId}/abandon': { post: {
       tags: ['Quizzes'], security: bearer, summary: '일반 Stage 또는 Boss 응시 명시적 포기',
@@ -166,6 +201,7 @@ module.exports = {
 };
 
 const start = module.exports.paths['/api/v1/quizzes/stages/{stageId}/attempts'].post.responses;
+module.exports.paths['/api/v1/attempts/{attemptId}/answers'].post.responses[201].content['application/json'].examples = answerExamples;
 start[201].content['application/json'].examples = { started: { value: { success: true, data: { ...sampleAttempt, resumed: false } } } };
 start[200].content['application/json'].examples = { resumed: { value: { success: true, data: { ...sampleAttempt, resumed: true } } } };
 module.exports.paths['/api/v1/quizzes/attempts/{attemptId}'].get.responses[200].content['application/json'].examples = {

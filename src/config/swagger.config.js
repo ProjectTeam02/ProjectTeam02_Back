@@ -169,37 +169,11 @@ legacyGenerate.responses[200].content['application/json'] = {
 submit.description = '진행 중인 본인 응시의 현재 문항만 제출할 수 있습니다. 정답일 때 HP가 1 감소하며 0이면 즉시 PASSED, 3문항 후 미통과면 FAILED입니다. 종료 후 새 제출은 409입니다. Idempotency-Key를 보냈다면 같은 키·문항·선택지의 재요청은 원래 채점 결과와 duplicate=true를 반환합니다. 같은 키를 다른 답안에 재사용하면 409입니다.';
 submit.parameters[1].schema.maxLength = 200;
 submit.requestBody.content['application/json'].schema.required = ['choiceId', 'attemptId'];
-submit.responses[201] = responseForSubmission();
-submit.responses[201].content['application/json'].example = {
-  success: true, data: {
-    attemptId: '123e4567-e89b-42d3-a456-426614174020',
-    quizId: '123e4567-e89b-42d3-a456-426614174001',
-    choiceId: '123e4567-e89b-42d3-a456-426614174012',
-    isCorrect: true, score: 100, explanation: '기회비용 해설',
-    hpBefore: 1, hpAfter: 0, submittedCount: 2, correctCount: 2,
-    status: 'PASSED', endReason: 'MONSTER_DEFEATED', rewardGranted: true,
-  },
-};
+submit.responses[201] = normalStageQuiz.answerResponse();
+submit.responses[201].content['application/json'].examples = normalStageQuiz.answerExamples;
 submit.responses[401] = { description: '인증 실패' };
 submit.responses[404] = { description: '본인 응시를 찾을 수 없음' };
 submit.responses[503] = { description: 'Stage 보상 또는 문항 설정 오류' };
-
-function responseForSubmission() {
-  return { description: '채점 및 상태 저장', content: { 'application/json': { schema: {
-    type: 'object', required: ['success', 'data'], properties: {
-      success: { type: 'boolean' }, data: { type: 'object', required: ['attemptId', 'quizId', 'choiceId', 'isCorrect', 'hpBefore', 'hpAfter', 'submittedCount', 'correctCount', 'status'], properties: {
-        attemptId: { type: 'string', format: 'uuid' }, quizId: { type: 'string', format: 'uuid' },
-        choiceId: { type: 'string', format: 'uuid' }, isCorrect: { type: 'boolean' },
-        score: { type: 'integer' }, explanation: { type: 'string' },
-        hpBefore: { type: 'integer' }, hpAfter: { type: 'integer' },
-        submittedCount: { type: 'integer' }, correctCount: { type: 'integer' },
-        status: { type: 'string', enum: ['IN_PROGRESS', 'PASSED', 'FAILED'] },
-        endReason: { type: 'string', nullable: true }, rewardGranted: { type: 'boolean' },
-        duplicate: { type: 'boolean', description: '같은 Idempotency-Key의 재요청이면 true' },
-      } },
-    },
-  } } } };
-}
 
 const tutor = require('./tutor.swagger');
 const extendedApi = require('./extended-api.swagger');

@@ -38,6 +38,14 @@ HP 감소, PASS/FAIL, 보상 지급 여부는 DB trigger나 CHECK가 아니라 S
 
 신규 답안 경로에서 같은 `submissionId`·문항·보기로 재전송할 때도 같은 원칙을 적용한다. `nextQuestion`은 당시 제출 순서 기준이며, 현재 응시 위치가 필요한 경우 현재 문항 GET을 사용한다. 일반 Stage는 현재 공개된 Stage 문항 연결을 읽으므로 해당 슬롯 구성이 유효해야 한다.
 
+## 선택지별 오답 피드백
+
+`POST /api/v1/quizzes/{id}/submit`의 `{id}`는 현재 문항의 `questionId`다. 본문은 `attemptId`와 `choiceId`이며, 재전송 시 같은 `Idempotency-Key`를 보낸다. `POST /api/v1/attempts/{attemptId}/answers`도 같은 일반 Stage 채점 응답을 반환하며 재전송에는 같은 `submissionId`를 사용한다.
+
+두 경로의 정답·오답 HTTP 201 `data`에는 채점한 문항의 보기 네 개가 `choiceFeedbacks: Array<{ choiceId: string, isCorrect: boolean, feedbackText: string | null }>`로 포함된다. 정답 보기와 피드백이 없거나 공백뿐인 보기는 `feedbackText`가 `null`이다. `explanation`은 문항의 공통 해설이다. 앱은 응답의 `data.choiceId`와 일치하는 배열 항목으로 선택한 오답 피드백을 찾는다. “모든 보기 해설” 버튼은 동일한 배열을 사용한다. 시작·현재 문항·재개·문항 미리보기·북마크와 `nextQuestion`의 선택지는 제출 전과 같은 공개 DTO를 사용한다.
+
+정상 재전송은 저장된 `question_id`, `choice_id`, `is_correct`를 기준으로 같은 문항 버전의 보기와 피드백을 읽는다. 같은 키에 다른 `choiceId`를 보내면 409다. 보기 네 개와 정답 하나라는 조건을 위반한 데이터는 503이다. 제출 행에 피드백 텍스트 사본이 없으므로 공개 문항을 교정할 때는 새 버전을 등록해 과거 문항과 보기 UUID를 보존한다. Boss와 복습 응답은 기존 계약을 사용한다.
+
 ## 동작 예시
 
 초기 HP 2에서 정답→정답은 `2→1→0`, 두 번째 제출 즉시 `PASSED`이며 세 번째 문제는 제공되지 않는다. 오답→정답→오답은 `2→2→1→1`, 세 번째 제출 후 `FAILED`다. 오답→정답→정답은 `2→2→1→0`, 세 번째 제출 후 `PASSED`다. 오답 3개는 HP 2로 `FAILED`다.

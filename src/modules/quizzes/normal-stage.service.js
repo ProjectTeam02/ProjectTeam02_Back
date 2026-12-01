@@ -14,9 +14,16 @@ const historyDto = require('../learning/dto/historyResponse.dto');
 const bossQuestions = require('./boss-question.repository');
 const bossCombat = require('./boss-combat');
 
-const { PUBLIC_QUESTION_STATUS, normalRules, hasConfiguredReward } = require('./question-pool-policy');
+const { PUBLIC_QUESTION_STATUS, normalRules, hasAnswerKey, hasConfiguredReward } = require('./question-pool-policy');
 const readiness = require('./normal-stage-readiness');
 const repository = (manager, entity) => manager.getRepository(entity);
+
+function requireGradedChoices(choices) {
+  if (!hasAnswerKey(choices.length, choices.filter(choice => choice.isCorrect).length)) {
+    throw AppError.unavailable('채점 문항의 선택지 구성이 올바르지 않습니다.');
+  }
+  return choices;
+}
 
 function submissionIdFor(attemptId, key) {
   const bytes = crypto.createHash('sha256').update(attemptId).update('\0').update(key).digest().subarray(0, 16);
@@ -254,6 +261,7 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
               if (priorKey.attemptId !== attemptId || priorKey.questionId !== questionId || priorKey.choiceId !== choiceId) {
                 throw AppError.conflict('submissionId가 다른 답안에 이미 사용되었습니다.');
               }
+              await requireNormalAttempt(manager, attempt, expectedType);
               const priorRows = await submissionRepo.findBy({ attemptId });
               const earlier = priorRows.filter(row => row.sequenceNo <= priorKey.sequenceNo);
               const combat = usesBossCombat ? bossCombat.replay(attempt, earlier.sort((a, b) => a.sequenceNo - b.sequenceNo)) : null;
@@ -262,16 +270,21 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
                 ? 'PASSED' : priorKey.sequenceNo === attempt.maxQuestionCount ? 'FAILED' : 'IN_PROGRESS');
               let question;
               if (expectedType === 'BOSS') {
-                await requireNormalAttempt(manager, attempt, expectedType);
                 question = await bossQuestions.findForAttempt(manager, attemptId, priorKey.sequenceNo);
               }
               if (question === undefined) question = await repository(manager, StageQuestion).findOne({
                 where: { stageId: attempt.stageId, questionId }, relations: { question: true },
               });
+              const gradedChoices = expectedType === 'NORMAL'
+                ? requireGradedChoices(await repository(manager, QuestionChoice).find({
+                    where: { questionId: priorKey.questionId }, order: { baseOrder: 'ASC' },
+                  }))
+                : undefined;
               const replayPosition = { ...attempt, status, submittedCount: priorKey.sequenceNo };
               return submitDto.submitted({
-                attemptId, questionId, choiceId, isCorrect: priorKey.isCorrect,
+                attemptId, questionId: priorKey.questionId, choiceId: priorKey.choiceId, isCorrect: priorKey.isCorrect,
                 explanation: question?.question?.explanation,
+                gradedChoices,
                 hpBefore: priorKey.hpBefore, hpAfter: priorKey.hpAfter,
                 submittedCount: priorKey.sequenceNo, correctCount, status,
                 rewardGranted: status === 'PASSED' && attempt.rewardGranted,
@@ -293,6 +306,7 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
           const choices = await repository(manager, QuestionChoice).find({ where: { questionId }, order: { baseOrder: 'ASC' } });
           const choice = choices.find(item => item.choiceId === choiceId);
           if (!choice) throw AppError.validation('해당 문제의 선택지가 아닙니다.');
+          const gradedChoices = expectedType === 'NORMAL' ? requireGradedChoices(choices) : undefined;
           const isCorrect = Boolean(choice.isCorrect);
           const combat = usesBossCombat ? bossCombat.transition(attempt, isCorrect) : null;
           const { hpBefore, hpAfter, submittedCount, correctCount, status } = combat ?? transition(attempt, isCorrect);
@@ -336,6 +350,7 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
           if (!isCorrect) await collectWrongAnswer(manager, { userId, question: mapping.question, stageId: attempt.stageId });
           return submitDto.submitted({
             attemptId, questionId, choiceId, isCorrect, explanation: mapping.question.explanation,
+            gradedChoices,
             hpBefore, hpAfter, submittedCount, correctCount, status,
             endReason: attempt.endReason, rewardGranted: attempt.rewardGranted,
             currentQuestion: status === 'IN_PROGRESS' ? await currentQuestion(manager, attempt, expectedType) : null,
