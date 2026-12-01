@@ -91,14 +91,16 @@ async function requireUnlocked(manager, userId, stage) {
   const existing = await progressRepo.findOneBy({ userId, stageId: stage.stageId });
   if (existing?.progressStatus === 'PASSED') return existing;
   if (stage.stageNo > 1) {
-    const previous = await repository(manager, Stage).findOneBy({ topicId: stage.topicId, stageNo: stage.stageNo - 1 });
+    const previous = await repository(manager, Stage).findOneBy({ topicId: stage.topicId, stageNo: stage.stageNo - 1, status: 'PUBLISHED' });
     if (!previous || !await progressRepo.findOneBy({ userId, stageId: previous.stageId, progressStatus: 'PASSED' })) {
       throw AppError.forbidden('이전 Stage를 먼저 통과해야 합니다.');
     }
   } else {
     const prerequisites = await repository(manager, TopicPrerequisite).findBy({ topicId: stage.topicId });
     for (const prerequisite of prerequisites) {
-      const boss = await repository(manager, Stage).findOneBy({ topicId: prerequisite.prerequisiteTopicId, stageType: 'BOSS' });
+      const boss = await repository(manager, Stage).findOneBy({
+        topicId: prerequisite.prerequisiteTopicId, stageType: 'BOSS', status: 'PUBLISHED', topic: { status: 'PUBLISHED' },
+      });
       if (!boss || !await progressRepo.findOneBy({ userId, stageId: boss.stageId, progressStatus: 'PASSED' })) {
         throw AppError.forbidden('선수 주제를 먼저 통과해야 합니다.');
       }
@@ -266,7 +268,7 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
               if (question === undefined) question = await repository(manager, StageQuestion).findOne({
                 where: { stageId: attempt.stageId, questionId }, relations: { question: true },
               });
-              const replayPosition = combat ? { ...attempt, status, submittedCount: priorKey.sequenceNo } : attempt;
+              const replayPosition = { ...attempt, status, submittedCount: priorKey.sequenceNo };
               return submitDto.submitted({
                 attemptId, questionId, choiceId, isCorrect: priorKey.isCorrect,
                 explanation: question?.question?.explanation,

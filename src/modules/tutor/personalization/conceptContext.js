@@ -21,29 +21,33 @@ const MAX_ASSESSMENTS = 10;
 
 const BASE_TITLES = `
   base AS (                                                   -- 코드별 기준 버전 이름 (공개 개념만)
-    SELECT DISTINCT ON (concept_code) concept_code, title
-    FROM content.concepts
-    WHERE status = 'PUBLISHED'
-    ORDER BY concept_code, version DESC
+    SELECT DISTINCT ON (c.concept_code) c.concept_code, c.title
+    FROM content.concepts c
+    JOIN content.topics t ON t.topic_id = c.topic_id
+    WHERE c.status = 'PUBLISHED' AND t.status = 'PUBLISHED'
+    ORDER BY c.concept_code, c.version DESC
   )`;
 
 async function conceptGraphContext(manager, conceptCode) {
   if (!conceptCode) return null;
   const prerequisites = await manager.query(`
-    WITH RECURSIVE pre AS (                                   -- 승인된 선수 관계를 거슬러 올라감
+    WITH RECURSIVE ${BASE_TITLES}, pre AS (                    -- 공개된 승인 경로만 거슬러 올라감
       SELECT p.prerequisite_concept_code AS code, 1 AS depth, p.display_order,
              ARRAY[p.concept_code, p.prerequisite_concept_code]::varchar[] AS path
       FROM content.concept_prerequisites p
+      JOIN base target ON target.concept_code = p.concept_code
+      JOIN base prerequisite ON prerequisite.concept_code = p.prerequisite_concept_code
       WHERE p.concept_code = $1 AND p.review_status = 'APPROVED'
       UNION ALL
       SELECT p.prerequisite_concept_code, pre.depth + 1, p.display_order, pre.path || p.prerequisite_concept_code
       FROM pre
       JOIN content.concept_prerequisites p ON p.concept_code = pre.code AND p.review_status = 'APPROVED'
+      JOIN base prerequisite ON prerequisite.concept_code = p.prerequisite_concept_code
       WHERE pre.depth < $2 AND NOT (p.prerequisite_concept_code = ANY(pre.path))
     ),
     best AS (                                                 -- 같은 개념은 가장 가까운 깊이 1건
       SELECT DISTINCT ON (code) code, depth, display_order FROM pre ORDER BY code, depth, display_order
-    ),${BASE_TITLES}
+    )
     SELECT b.code, b.depth, base.title
     FROM best b JOIN base ON base.concept_code = b.code
     ORDER BY b.depth, b.display_order, b.code
@@ -53,6 +57,7 @@ async function conceptGraphContext(manager, conceptCode) {
     SELECT p.concept_code AS code, base.title
     FROM content.concept_prerequisites p
     JOIN base ON base.concept_code = p.concept_code
+    JOIN base prerequisite ON prerequisite.concept_code = p.prerequisite_concept_code
     WHERE p.prerequisite_concept_code = $1 AND p.review_status = 'APPROVED'
     ORDER BY p.display_order, p.concept_code
     LIMIT $2`, [conceptCode, MAX_NODES]);

@@ -121,9 +121,9 @@ test('#171 normalize: AI 계약을 벗어나면 예외 (범위·길이·개수·
 /* ---------- 개념 코드·ID 검증 ---------- */
 
 const concepts = [
-  { conceptId: id(21), conceptCode: 'C0703', status: 'PUBLISHED' },
-  { conceptId: id(22), conceptCode: 'C0702', status: 'PUBLISHED' },
-  { conceptId: id(23), conceptCode: 'C9999', status: 'DRAFT' },
+  { conceptId: id(21), conceptCode: 'C0703', status: 'PUBLISHED', topic: { status: 'PUBLISHED' } },
+  { conceptId: id(22), conceptCode: 'C0702', status: 'PUBLISHED', topic: { status: 'PUBLISHED' } },
+  { conceptId: id(23), conceptCode: 'C9999', status: 'DRAFT', topic: { status: 'PUBLISHED' } },
 ];
 
 test('#171 개념 코드·ID는 공개된 개념만, conceptId와 conceptCode는 같은 개념이어야 한다', async () => {

@@ -5,7 +5,7 @@
  */
 const crypto = require('node:crypto');
 const { In, Raw } = require('typeorm');
-const { AiConversation, AiMessage, AiMessageSource, AiRequest, LearningAttempt } = require('@leren/database');
+const { AiConversation, AiMessage, AiMessageSource, AiRequest, Concept, LearningAttempt, Stage, Topic } = require('@leren/database');
 const { AppDataSource } = require('../../config/database');
 const AppError = require('../../common/errors/AppError');
 const FastApiClient = require('../../clients/fastapi.client');
@@ -143,6 +143,17 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
 
   return {
     async createConversation(userId, input) {
+      const published = { status: 'PUBLISHED' };
+      const references = [
+        ['contextTopicId', Topic, { topicId: input.contextTopicId, ...published }],
+        ['contextStageId', Stage, { stageId: input.contextStageId, ...published, topic: published }],
+        ['contextConceptId', Concept, { conceptId: input.contextConceptId, ...published, topic: published }],
+      ];
+      for (const [field, entity, where] of references) {
+        if (input[field] && !await repoFor(entity).existsBy(where)) {
+          throw AppError.validation(`${field}에 해당하는 학습 콘텐츠를 찾을 수 없습니다.`);
+        }
+      }
       const repo = repoFor(AiConversation);
       const conversation = repo.create({ userId, entryPoint: input.entryPoint || null, contextTopicId: input.contextTopicId || null, contextStageId: input.contextStageId || null, contextConceptId: input.contextConceptId || null });
       try {

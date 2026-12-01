@@ -26,6 +26,9 @@ function fakeDataSource({
       if (value.type === 'in') return value.value.includes(row[key]);
       return true; // 날짜·Not 조건은 이 테스트에서 따지지 않는다
     }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return Boolean(row[key]) && matches(row[key], value);
+    }
     return row[key] === value;
   });
   const sortRows = (rows, order = {}) => {
@@ -47,6 +50,7 @@ function fakeDataSource({
       findOneBy: async where => rows.find(row => matches(row, where)) || null,
       findOne: async ({ where }) => rows.find(row => matches(row, where)) || null,
       findBy: async where => rows.filter(row => matches(row, where)),
+      existsBy: async where => rows.some(row => matches(row, where)),
       async find({ where, order, take }) { return sortRows(rows.filter(row => matches(row, where)), order).slice(0, take); },
       async findAndCount({ where, order, skip, take }) {
         const found = sortRows(rows.filter(row => matches(row, where)), order);

@@ -453,6 +453,9 @@ Table account.user_sessions {
   revoked_at timestamptz
   revoke_reason account.session_revoke_reason
   created_at timestamptz [not null, default: `now()`]
+  indexes {
+    user_id [name: 'user_sessions_user_id_idx']
+  }
 }
 
 Table account.user_settings {
