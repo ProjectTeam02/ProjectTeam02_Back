@@ -5,6 +5,8 @@
 #   옵션  : SKIP_MIGRATE=1  마이그레이션 건너뛰기 / API_HOST_PORT=3000  ALB가 보는 호스트 포트
 # 순서: Parameter Store → env 파일 → 필수 설정 검사(백엔드·AI) → ECR pull → 마이그레이션 → 컨테이너 교체·헬스체크
 #       → 실패하면 이전 버전으로 자동 복귀 → 기록(/opt/leren/deploy.log, current.env, 적용 모델 MODELS 줄)
+#       → 성공하면 현재 버전(current.env)과 배포 파일을 S3 deploy/current/에 복사 (새 서버가 부팅할 때 읽음)
+#   옵션  : RECORD_CURRENT=0  S3 기록 건너뛰기
 set -Eeuo pipefail
 umask 077
 
@@ -17,6 +19,8 @@ STATE=$BASE/current.env
 LOG=$BASE/deploy.log
 RDS_CA=$BASE/certs/rds-ca.pem
 RDS_CA_URL=https://truststore.pki.rds.amazonaws.com/${REGION}/${REGION}-bundle.pem
+OPS_BUCKET=${LEREN_OPS_BUCKET:-leren-ops-955094290134}
+CURRENT_PREFIX=s3://$OPS_BUCKET/deploy/current
 
 log() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
 get_state() { grep -m1 "^$1=" "$STATE" 2>/dev/null | cut -d= -f2- || true; }
@@ -207,6 +211,18 @@ env_pending=0
 # 6-1) 실제 적용된 AI 모델 기록 (deploy.log에서 배포별 모델 추적용). 확인에 실패해도 배포 결과는 바꾸지 않음
 MODELS=$("${COMPOSE[@]}" exec -T ai python -c "from app.core.config import get_settings as g; s=g(); t=s.for_tutor(); q=s.for_question_generation(); print(f'env={s.environment} tutor={t.llm_model} fallback={s.tutor_fallback_llm_model if s.tutor_fallback_enabled else None} qg={q.llm_model} embed={s.embedding_model}')" 2>/dev/null || echo "확인 실패")
 log "MODELS ai=$AI_TAG $MODELS"
+
+# 6-2) 현재 버전을 S3에 기록. Auto Scaling으로 새로 뜨는 서버가 이 값을 읽어 같은 버전으로 시작함
+#      기록에 실패해도 배포 자체는 성공이므로 경고만 남김 (다음 배포에서 다시 기록)
+if [ "${RECORD_CURRENT:-1}" = 1 ]; then
+  if aws s3 cp "$STATE" "$CURRENT_PREFIX/current.env" --region "$REGION" --only-show-errors &&
+    aws s3 cp "$COMPOSE_FILE" "$CURRENT_PREFIX/docker-compose.prod.yml" --region "$REGION" --only-show-errors &&
+    aws s3 cp "$DEPLOY_DIR/deploy.sh" "$CURRENT_PREFIX/deploy.sh" --region "$REGION" --only-show-errors; then
+    log "RECORDED $CURRENT_PREFIX backend=$BACKEND_TAG ai=$AI_TAG"
+  else
+    log "WARN S3 기록 실패 ($CURRENT_PREFIX). 새 서버가 이전 버전으로 시작할 수 있어요"
+  fi
+fi
 
 # 7) 정리: 저장소별로 현재·직전 이미지만 남기기
 for repo in leren-backend leren-ai; do
