@@ -2,7 +2,8 @@
 # - main에 머지되면: ARM64 이미지 빌드 → ECR leren-backend:<커밋 12자리> 푸시
 # - 수동 실행(Actions → deploy → Run workflow)
 #     action=build  : 선택한 브랜치(main)의 이미지만 빌드·푸시
-#     action=deploy : SSM으로 태그 leren-deploy=app 인 EC2에서 deploy/deploy.sh 실행
+#     action=deploy : SSM으로 태그 leren-deploy=app 인 EC2 전부에 deploy/deploy.sh 실행 (한 대씩 순서대로)
+#                     Auto Scaling 서버는 배포 동안 Standby로 트래픽에서 빼고, 끝나면 복귀·헬스체크 통과 후 다음 서버로
 # - AWS 인증은 OIDC(장기 키 없음). production 환경(main만 허용)에서만 실행됩니다.
 name: deploy
 
@@ -128,15 +129,17 @@ jobs:
           echo "backend=$B" >> "$GITHUB_OUTPUT"
           echo "ai=$A" >> "$GITHUB_OUTPUT"
 
-      - name: 배포 대상 EC2 찾기 (태그 leren-deploy=app, 실행 중, 1대)
+      - name: 배포 대상 EC2 찾기 (태그 leren-deploy=app, 실행 중, 1~4대)
         id: target
         run: |
           IDS=$(aws ec2 describe-instances \
             --filters Name=tag:leren-deploy,Values=app Name=instance-state-name,Values=running \
-            --query 'Reservations[].Instances[].InstanceId' --output text)
+            --query 'Reservations[].Instances[].InstanceId' --output text | xargs -n1 | sort | xargs)
           [ -n "$IDS" ] || { echo "leren-deploy=app 태그가 붙은 실행 중인 EC2가 없어요"; exit 1; }
-          [ "$(wc -w <<< "$IDS")" -eq 1 ] || { echo "대상이 1대가 아니에요: $IDS"; exit 1; }
-          echo "id=$IDS" >> "$GITHUB_OUTPUT"
+          N=$(wc -w <<< "$IDS")
+          [ "$N" -le 4 ] || { echo "대상이 너무 많아요(${N}대): $IDS"; exit 1; }
+          echo "배포 대상 ${N}대: $IDS"
+          echo "ids=$IDS" >> "$GITHUB_OUTPUT"
 
       - name: 배포 파일 업로드 (S3, EC2가 내려받음)
         id: files
@@ -146,30 +149,99 @@ jobs:
           aws s3 cp deploy/deploy.sh "s3://$OPS_BUCKET/$KEY/deploy.sh"
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
 
-      - name: SSM으로 EC2에서 deploy.sh 실행
+      - name: SSM으로 EC2에서 deploy.sh 실행 (한 대씩, Auto Scaling 서버는 Standby로 트래픽에서 뺀 뒤 배포)
         env:
-          INSTANCE_ID: ${{ steps.target.outputs.id }}
+          IDS: ${{ steps.target.outputs.ids }}
           KEY: ${{ steps.files.outputs.key }}
           B: ${{ steps.tags.outputs.backend }}
           A: ${{ steps.tags.outputs.ai }}
         run: |
+          set -euo pipefail
           CMD="set -e; mkdir -p /opt/leren/deploy"
           CMD="$CMD; aws s3 cp s3://$OPS_BUCKET/$KEY/docker-compose.prod.yml /opt/leren/deploy/ --region $AWS_REGION --only-show-errors"
           CMD="$CMD; aws s3 cp s3://$OPS_BUCKET/$KEY/deploy.sh /opt/leren/deploy/ --region $AWS_REGION --only-show-errors"
           CMD="$CMD; bash /opt/leren/deploy/deploy.sh $B $A"
-          CID=$(aws ssm send-command --instance-ids "$INSTANCE_ID" --document-name AWS-RunShellScript \
-            --comment "deploy backend=$B ai=$A" \
-            --parameters "$(jq -cn --arg c "$CMD" '{commands:[$c], executionTimeout:["1200"]}')" \
-            --query Command.CommandId --output text)
-          echo "SSM 명령 ID: $CID"
-          STATUS=Pending
-          for _ in $(seq 1 120); do
-            sleep 10
-            STATUS=$(aws ssm get-command-invocation --command-id "$CID" --instance-id "$INSTANCE_ID" \
-              --query Status --output text 2>/dev/null || echo Pending)
-            case "$STATUS" in Success|Failed|Cancelled|TimedOut) break ;; esac
+          PARAMS=$(jq -cn --arg c "$CMD" '{commands:[$c], executionTimeout:["1200"]}')
+
+          # 서버 1대에 deploy.sh 실행 → 결과를 DEPLOY_STATUS에 남김
+          run_deploy() {
+            local id=$1 cid
+            cid=$(aws ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
+              --comment "deploy backend=$B ai=$A" --parameters "$PARAMS" \
+              --query Command.CommandId --output text)
+            echo "[$id] SSM 명령 ID: $cid"
+            DEPLOY_STATUS=Pending
+            for _ in $(seq 1 120); do
+              sleep 10
+              DEPLOY_STATUS=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$id" \
+                --query Status --output text 2>/dev/null || echo Pending)
+              case "$DEPLOY_STATUS" in Success|Failed|Cancelled|TimedOut) break ;; esac
+            done
+            aws ssm get-command-invocation --command-id "$cid" --instance-id "$id" \
+              --query '[StandardOutputContent,StandardErrorContent]' --output text
+          }
+          # Auto Scaling 그룹 이름 (그룹에 속하지 않은 서버면 None)
+          asg_of() {
+            aws autoscaling describe-auto-scaling-instances --instance-ids "$1" \
+              --query 'AutoScalingInstances[0].AutoScalingGroupName' --output text
+          }
+          # 서버가 원하는 상태(Standby / InService)가 될 때까지 최대 5분 대기
+          wait_state() {
+            local s
+            for _ in $(seq 1 60); do
+              s=$(aws autoscaling describe-auto-scaling-instances --instance-ids "$1" \
+                --query 'AutoScalingInstances[0].LifecycleState' --output text)
+              [ "$s" = "$2" ] && return 0
+              sleep 5
+            done
+            echo "[$1] $2 상태가 되지 않았어요 (현재: $s)"; return 1
+          }
+          # 중간에 멈춰도 Standby로 뺀 서버는 되돌려 놓기
+          CUR_ID=""; CUR_ASG=""
+          restore_standby() {
+            if [ -n "$CUR_ID" ]; then
+              echo "::warning::[$CUR_ID] 중단되어 Standby에서 복귀시켜요"
+              aws autoscaling exit-standby --auto-scaling-group-name "$CUR_ASG" --instance-ids "$CUR_ID" > /dev/null || true
+            fi
+          }
+          trap restore_standby EXIT
+
+          echo "| 서버 | Auto Scaling | 결과 |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          FAILED=0
+          for ID in $IDS; do
+            ASG=$(asg_of "$ID")
+            if [ "$ASG" != None ]; then
+              INSVC=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$ASG" \
+                --query "length(AutoScalingGroups[0].Instances[?LifecycleState=='InService'])" --output text)
+              if [ "$INSVC" -gt 1 ]; then
+                aws autoscaling enter-standby --auto-scaling-group-name "$ASG" --instance-ids "$ID" \
+                  --should-decrement-desired-capacity > /dev/null
+                CUR_ID=$ID; CUR_ASG=$ASG
+                wait_state "$ID" Standby
+                echo "[$ID] 트래픽에서 제외 (Standby)"
+              else
+                echo "::warning::[$ID] $ASG 에 정상 서버가 1대뿐이라 트래픽을 유지한 채 배포해요 (잠깐 오류 가능)"
+              fi
+            fi
+
+            run_deploy "$ID"
+
+            if [ "$CUR_ID" = "$ID" ]; then
+              aws autoscaling exit-standby --auto-scaling-group-name "$ASG" --instance-ids "$ID" > /dev/null
+              CUR_ID=""
+              wait_state "$ID" InService
+              TG=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$ASG" \
+                --query 'AutoScalingGroups[0].TargetGroupARNs[0]' --output text)
+              aws elbv2 wait target-in-service --target-group-arn "$TG" --targets Id="$ID"
+              echo "[$ID] 트래픽 복귀 (healthy)"
+            fi
+
+            echo "| $ID | $ASG | $DEPLOY_STATUS |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$DEPLOY_STATUS" != Success ]; then
+              echo "[$ID] 배포 실패 ($DEPLOY_STATUS) → 나머지 서버는 배포하지 않아요"
+              FAILED=1; break
+            fi
           done
-          aws ssm get-command-invocation --command-id "$CID" --instance-id "$INSTANCE_ID" \
-            --query '[StandardOutputContent,StandardErrorContent]' --output text
-          echo "### 배포 결과: $STATUS (backend=$B, ai=$A)" >> "$GITHUB_STEP_SUMMARY"
-          test "$STATUS" = Success
+          echo "### 배포 결과 (backend=$B, ai=$A): $([ $FAILED = 0 ] && echo 성공 || echo 실패)" >> "$GITHUB_STEP_SUMMARY"
+          test "$FAILED" = 0
