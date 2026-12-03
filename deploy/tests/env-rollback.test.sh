@@ -28,6 +28,7 @@ case "${0##*/}" in
     ;;
   aws)
     if [ "$1" = ecr ]; then echo fixture; exit 0; fi
+    if [ "$1" = s3 ]; then echo "$*" >> "$BASEDIR/s3.log"; exit 0; fi
     while [ "$1" != --path ]; do shift; done
     case "$2" in
       */backend/)
@@ -102,6 +103,7 @@ run_case() {
   SKIP_MIGRATE="$skip_migrate" bash "$BASEDIR/deploy/deploy.sh" "$tag" "$aitag" > "$BASEDIR/test.log" 2>&1 || status=$?
   [ "$status" -eq "$expected" ] || { cat "$BASEDIR/test.log"; return 1; }
   if [ "$expected" -ne 0 ]; then
+    [ ! -e "$BASEDIR/s3.log" ]
     grep -qx 'BACKEND_TAG=oldbe' "$BASEDIR/current.env"
     grep -qx 'AI_TAG=oldai' "$BASEDIR/current.env"
     for kind in backend migrate ai; do grep -qx "PREVIOUS=$kind" "$BASEDIR/env/$kind.env"; done
@@ -111,6 +113,10 @@ run_case() {
     grep -qx 'FASTAPI_INTERNAL_TOKEN=candidate' "$BASEDIR/env/backend.env"
     grep -qx 'MIGRATOR_FIXTURE=candidate' "$BASEDIR/env/migrate.env"
     grep -qx 'INTERNAL_API_TOKEN=candidate' "$BASEDIR/env/ai.env"
+    grep -q "s3 cp $BASEDIR/current.env s3://leren-ops-955094290134/deploy/current/current.env" "$BASEDIR/s3.log"
+    grep -q 'deploy/current/docker-compose.prod.yml' "$BASEDIR/s3.log"
+    grep -q 'deploy/current/deploy.sh' "$BASEDIR/s3.log"
+    grep -q 'RECORDED s3://leren-ops-955094290134/deploy/current backend=newbe ai=newai' "$BASEDIR/test.log"
   fi
   case "$CASE" in
     invalid|pull_failure) [ ! -e "$BASEDIR/events" ] ;;
