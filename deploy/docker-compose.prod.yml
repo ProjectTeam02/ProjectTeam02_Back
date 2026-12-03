@@ -1,7 +1,8 @@
-# Leren 운영 배포용 Compose (EC2 1대)
+# Leren 운영 배포용 Compose (서버마다 같은 구성)
 # - deploy/deploy.sh가 이미지 태그(ECR_REGISTRY, BACKEND_TAG, AI_TAG)와 env 파일을 준비한 뒤 실행합니다.
 # - api: ALB → 호스트 3000 → 컨테이너 3000 (보안 그룹에서 ALB만 허용)
 # - ai : 외부 포트 없음. 같은 Compose 네트워크에서 http://ai:8000 으로만 접근
+#        메모리 상한(mem_limit)으로 AI가 메모리를 많이 써도 api가 함께 죽지 않게 함
 # - 비밀값은 Parameter Store(/leren/prod/*) → /opt/leren/env/*.env (root만 읽기)
 name: leren
 
@@ -49,6 +50,7 @@ services:
       - /opt/leren/ai/data:/app/data:ro
     expose:
       - "8000"
+    mem_limit: 768m
     restart: unless-stopped
     logging: *logging
 
