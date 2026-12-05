@@ -411,6 +411,10 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     await db.getRepository(E.Question).update(original.questionId, { difficulty: 'BEGINNER', questionCategory: 'CONCEPT' });
     const slower = await fixture();
     const first = await fixture({ difficulty: 'BEGINNER', questionCategory: 'CONCEPT' });
+    const differentConceptVersion = await fixture({
+      questionCode: first.questionCode, version: 9, conceptId: otherConcept.conceptId, status: 'RETIRED',
+    });
+    await priorAnswer(learner, differentConceptVersion.questionId);
     const pending = await fixture({ status: 'REVIEW_PENDING' });
     await fixture({ conceptId: otherConcept.conceptId });
     await fixture({ conceptId: otherConcept.conceptId, status: 'PUBLISHED' });
@@ -463,6 +467,10 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
       const { questionId, submissionId, question } = attempt.answers[0];
       return { questionId, submissionId, choiceId: question.choices[index].choiceId };
     }
+    const originalGraded = data(observe('originalGraded', await submitSlot(learner, originalStart, payload(originalStart, 0))));
+    assert.equal(originalGraded.status, 'COMPLETED');
+    assert.ok(originalGraded.result.explanation);
+    const retryOriginal = data(await http('POST', `${originalUrl}/attempts`, learner), 201);
     assert.equal((await submitSlot(learner, firstAttempt, { ...payload(firstAttempt, 0), questionId: pending.questionId })).status, 409);
     const before = await counts(learner, opened.attemptId);
     const pair = await Promise.all([submitSlot(learner, firstAttempt, payload(firstAttempt, 1)),
@@ -512,7 +520,7 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     try {
       assert.equal((await http('POST', `${originalUrl}/attempts`, learner)).status, 404);
       assert.equal((await db.getRepository(E.ReviewAttempt).findOneByOrFail({
-        reviewAttemptId: originalStart.reviewAttemptId,
+        reviewAttemptId: retryOriginal.reviewAttemptId,
       })).status, 'ABANDONED');
     } finally {
       await db.getRepository(E.Question).update(original.questionId, { status: 'PUBLISHED' });

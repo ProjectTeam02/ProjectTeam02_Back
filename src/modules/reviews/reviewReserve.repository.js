@@ -25,6 +25,7 @@ async function findPool(manager, userId, original) {
     ), versions AS (
       SELECT q.question_id, q.question_code FROM content.questions q
       JOIN prepared p ON p.question_code = q.question_code
+      WHERE q.concept_id = $2
     ), completed AS (
       SELECT v.question_code
       FROM versions v
