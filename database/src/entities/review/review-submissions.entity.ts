@@ -23,14 +23,14 @@ export class ReviewSubmission {
   @JoinColumn({ name: 'review_attempt_id', foreignKeyConstraintName: 'review_submissions_review_attempt_id_fkey' })
   reviewAttempt?: ReviewAttempt;
 
-  /** 대상 오답·북마크 항목 */
-  @Column({ name: 'review_item_id', type: 'uuid' })
-  reviewItemId!: string;
+  /** 대상 오답·북마크 항목. 예비 문항은 오답 노트 항목 없이 시작할 수 있다. */
+  @Column({ name: 'review_item_id', type: 'uuid', nullable: true })
+  reviewItemId!: string | null;
 
   /** 관계: review_item_id → review_items.review_item_id */
-  @ManyToOne(() => ReviewItem, { nullable: false })
+  @ManyToOne(() => ReviewItem, { nullable: true })
   @JoinColumn({ name: 'review_item_id', foreignKeyConstraintName: 'review_submissions_review_item_id_fkey' })
-  reviewItem?: ReviewItem;
+  reviewItem?: ReviewItem | null;
 
   /** 실제 출제된 문항 버전 */
   @Column({ name: 'question_id', type: 'uuid' })

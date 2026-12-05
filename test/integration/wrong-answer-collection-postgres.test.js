@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { randomBytes, randomInt, randomUUID } = require('node:crypto');
+const { writeFile } = require('node:fs/promises');
 const listenTestServer = require('../helpers/listen-test-server');
 const { seoulDatePlusDays } = require('../../src/modules/reviews/autoReview.repository');
 
@@ -15,13 +16,20 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
 
   const oldOptions = { ...db.options };
   const oldSecret = env.jwtAccessSecret;
+  const oldFastApiUrl = env.fastapiBaseUrl;
+  const oldQuestionImportKey = env.questionImportApiKey;
   let server;
+  let fakeAi;
+  let aiCalls = 0;
 
   t.after(async () => {
     if (server) await new Promise(resolve => server.close(resolve));
+    if (fakeAi) await new Promise(resolve => fakeAi.close(resolve));
     if (db.isInitialized) await db.destroy();
     db.setOptions(oldOptions);
     env.jwtAccessSecret = oldSecret;
+    env.fastapiBaseUrl = oldFastApiUrl;
+    env.questionImportApiKey = oldQuestionImportKey;
   });
 
   const options = JSON.parse(config);
@@ -39,6 +47,11 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
 
   await db.initialize();
   env.jwtAccessSecret = randomBytes(32).toString('hex');
+  fakeAi = await listenTestServer(require('express')().use((_req, res) => {
+    aiCalls += 1;
+    res.sendStatus(500);
+  }));
+  env.fastapiBaseUrl = `http://127.0.0.1:${fakeAi.address().port}`;
   server = await listenTestServer(require('../../src/app'));
 
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -236,19 +249,19 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
     title: '보존된 과거 Stage', status: 'ARCHIVED', maxQuestionCount: 3, requiredCorrectCount: 2, initialMonsterHp: 2,
   });
   let historyAttemptNo = 0;
-  async function priorAnswer(actor, questionId) {
+  async function priorAnswer(actor, questionId, isCorrect = true) {
     const choices = await db.getRepository(E.QuestionChoice).find({ where: { questionId }, order: { baseOrder: 'ASC' } });
-    const correct = choices.find(choice => choice.isCorrect);
-    assert.ok(correct);
+    const selected = choices.find(choice => choice.isCorrect === isCorrect);
+    assert.ok(selected);
     const attempt = await save(E.LearningAttempt, {
       userId: actor.id, stageId: historyStage.stageId, attemptNo: ++historyAttemptNo, attemptType: 'PLAY', mode: 'START',
       status: 'ABANDONED', endReason: 'ABANDONED', maxQuestionCount: 3, requiredCorrectCount: 2, initialHp: 2,
-      finalHp: 1, submittedCount: 1, correctCount: 1, endedAt: new Date(),
+      finalHp: 1, submittedCount: 1, correctCount: Number(isCorrect), endedAt: new Date(),
     });
     return save(E.QuestionSubmission, {
-      submissionId: randomUUID(), attemptId: attempt.attemptId, questionId, sequenceNo: 1, choiceId: correct.choiceId,
-      displayedChoiceOrder: choices.map(choice => choice.choiceId), selectedPosition: correct.baseOrder,
-      isCorrect: true, hpBefore: 2, hpAfter: 1,
+      submissionId: randomUUID(), attemptId: attempt.attemptId, questionId, sequenceNo: 1, choiceId: selected.choiceId,
+      displayedChoiceOrder: choices.map(choice => choice.choiceId), selectedPosition: selected.baseOrder,
+      isCorrect, hpBefore: 2, hpAfter: 1,
     });
   }
 
@@ -312,6 +325,211 @@ test('wrong answer collection with Express and isolated PostgreSQL', { skip: !co
   // --------------------------------------------------
   // Review note without a mission
   // --------------------------------------------------
+
+  await t.test('Issue #215 selects the exact wrong original and restores private reserve progress', async testContext => {
+    const learner = await user('reserveOwner');
+    const other = await user('reserveOther');
+    const opened = await start(learner, normal);
+    await grade(learner, normal, opened, false);
+    const original = questions[0];
+    assert.equal(opened.currentQuestion.id, original.questionId);
+    const originalUrl = `/reviews/items/${original.questionId}`;
+    const readReserve = actor => http('GET', `${originalUrl}/reserve`, actor);
+    const startReserve = actor => http('POST', `${originalUrl}/reserve/attempts`, actor);
+    const readAttempt = (actor, id) => http('GET', `/review-attempts/${id}`, actor);
+    const submitSlot = (actor, attempt, body) => http('POST', `/review-attempts/${attempt.reviewAttemptId}/answers`, actor, body);
+    const evidence = {};
+    const observe = (name, response) => {
+      evidence[name] = response;
+      return response;
+    };
+
+    const otherConcept = await save(E.Concept, {
+      conceptCode: `RV-${suffix}`, topicId: topic.topicId, title: '다른 개념', status: 'PUBLISHED',
+    });
+    const reserveRows = [];
+    async function fixture(changes = {}) {
+      const question = await save(E.Question, {
+        questionCode: `RV-${suffix}-${reserveRows.length}`,
+        conceptId: concept.conceptId, questionText: '격리 테스트 문항',
+        explanation: '확정 제출 뒤 표시하는 격리 테스트 해설',
+        generatedBy: 'MANUAL', status: 'APPROVED', isReviewReserve: true,
+        difficulty: 'INTERMEDIATE', questionCategory: 'SCENARIO', ...changes,
+      });
+      await save(E.QuestionChoice, [1, 2, 3, 4].map(baseOrder => ({
+        questionId: question.questionId, baseOrder, choiceText: `예비 보기 ${baseOrder}`,
+        isCorrect: baseOrder === 1, feedbackText: baseOrder === 1 ? null : '제출 전 숨기는 보기 해설',
+      })));
+      if (question.isReviewReserve) reserveRows.push(question.questionId);
+      return question;
+    }
+    testContext.after(async () => {
+      // Shared topic/fixtures are also used by the pre-existing Boss and Stage regressions.
+      if (reserveRows.length) await db.getRepository(E.Question).update(reserveRows, { status: 'RETIRED' });
+      await db.getRepository(E.Question).update(original.questionId, { difficulty: null, questionCategory: null });
+    });
+
+    const originalStart = data(observe('originalStart', await http('POST', `${originalUrl}/attempts`, learner)), 201);
+    assert.equal(originalStart.reviewType, 'SINGLE');
+    assert.equal(originalStart.answers[0].questionId, original.questionId);
+    assert.equal(originalStart.answers[0].explanation, null);
+    assert.equal(data(await http('POST', `${originalUrl}/attempts`, learner)).reviewAttemptId, originalStart.reviewAttemptId);
+    assert.equal((await http('POST', `${originalUrl}/attempts`, other)).status, 404);
+    assert.equal((await readReserve(other)).status, 404);
+    assert.equal((await startReserve(other)).status, 404);
+    assert.equal((await http('POST', `/reviews/items/${questions[1].questionId}/attempts`, learner)).status, 404);
+
+    const nextVersion = await fixture({
+      questionCode: original.questionCode, version: 2, supersedesQuestionId: original.questionId,
+      status: 'PUBLISHED', isReviewReserve: false,
+    });
+    testContext.after(() => db.getRepository(E.Question).update(nextVersion.questionId, { status: 'RETIRED' }));
+    await priorAnswer(learner, nextVersion.questionId);
+    assert.equal((await bookmark(learner, 'PUT', nextVersion.questionId)).status, 200);
+    const wrongRow = data(await wrong(learner)).items.find(row => row.questionCode === original.questionCode);
+    assert.equal(wrongRow.questionId, nextVersion.questionId);
+    assert.equal(wrongRow.originalQuestionId, original.questionId);
+    assert.equal((await http('POST', `/reviews/items/${nextVersion.questionId}/attempts`, learner)).status, 404);
+
+    assert.deepEqual(data(observe('empty', await readReserve(learner))), {
+      conceptId: original.conceptId, preparedCount: 0, completedCount: 0,
+      progressPercent: 0, isComplete: false, state: 'EMPTY', reviewAttemptId: null, nextQuestion: null,
+    });
+    assert.equal(observe('emptyStart', await startReserve(learner)).body.details.state, 'EMPTY');
+    env.questionImportApiKey = randomBytes(32).toString('hex');
+    const importHeaders = { 'x-question-import-key': env.questionImportApiKey };
+    const reserveDraft = { conceptId: concept.conceptId, isReviewReserve: true, questionText: '예비 초안 확인',
+      explanation: '격리 초안 해설', sourceDocumentIds: ['fixture-evidence'],
+      choices: [1, 2, 3, 4].map(index => ({ text: `초안 보기 ${index}`, isCorrect: index === 1 })) };
+    assert.equal((await http('POST', '/internal/questions/drafts', null, {
+      ...reserveDraft, isReviewReserve: 'true',
+    }, importHeaders)).status, 422);
+    const imported = data(await http('POST', '/internal/questions/drafts', null, reserveDraft, importHeaders), 201);
+    assert.equal(imported.isReviewReserve, true);
+    assert.equal(imported.status, 'GENERATED');
+    assert.equal(data(await readReserve(learner)).state, 'EMPTY');
+    await db.getRepository(E.Question).update(original.questionId, { difficulty: 'BEGINNER', questionCategory: 'CONCEPT' });
+    const slower = await fixture();
+    const first = await fixture({ difficulty: 'BEGINNER', questionCategory: 'CONCEPT' });
+    const differentConceptVersion = await fixture({
+      questionCode: first.questionCode, version: 9, conceptId: otherConcept.conceptId, status: 'RETIRED',
+    });
+    await priorAnswer(learner, differentConceptVersion.questionId);
+    const pending = await fixture({ status: 'REVIEW_PENDING' });
+    await fixture({ conceptId: otherConcept.conceptId });
+    await fixture({ conceptId: otherConcept.conceptId, status: 'PUBLISHED' });
+    assert.equal((await http('GET', `/quizzes/generate?conceptId=${otherConcept.conceptId}`, learner)).status, 404);
+    await fixture({ questionCode: original.questionCode, version: 3, supersedesQuestionId: nextVersion.questionId });
+    const publishedReserve = await fixture({ status: 'PUBLISHED' });
+
+    const ready = data(observe('available', await readReserve(learner)));
+    assert.equal(ready.preparedCount, 2);
+    assert.equal(ready.nextQuestion.questionId, first.questionId);
+    assert.equal(ready.nextQuestion.explanation, undefined);
+    assert.ok(ready.nextQuestion.choices.every(choice => !('isCorrect' in choice) && !('feedbackText' in choice)));
+    assert.equal((await http('POST', `/reviews/items/${pending.questionId}/reserve/attempts`, learner)).status, 404);
+    const bossRepo = require('../../src/modules/quizzes/boss-question.repository');
+    const previousBossBank = await bossRepo.eligibleCounts(db.manager);
+    const verifiedBossBank = previousBossBank.find(row => row.topic_id === topic.topicId);
+    const [{ eligible }] = await db.query(`
+      SELECT count(*)::int AS eligible FROM content.questions q JOIN content.concepts c USING (concept_id)
+      WHERE c.topic_id = $1 AND q.status = 'PUBLISHED' AND NOT q.is_review_reserve
+        AND NOT EXISTS (SELECT 1 FROM content.stage_questions sq JOIN content.stages s USING (stage_id)
+          WHERE sq.question_id = q.question_id AND s.stage_type = 'NORMAL')
+        AND (SELECT count(*) FROM content.question_choices ch WHERE ch.question_id = q.question_id) = 4
+        AND (SELECT count(*) FROM content.question_choices ch WHERE ch.question_id = q.question_id AND ch.is_correct) = 1
+    `, [topic.topicId]);
+    assert.equal(verifiedBossBank.eligible, eligible);
+    assert.ok(!(await bossRepo.draw(db.manager, topic.topicId)).includes(publishedReserve.questionId));
+    await assert.rejects(async () => {
+      await db.transaction(async manager => {
+        await manager.getRepository(E.StageQuestion).update({ stageId: normal.stageId, questionOrder: 1 },
+          { questionId: publishedReserve.questionId });
+        const readiness = await require('../../src/modules/quizzes/normal-stage-readiness').describe(manager, normal);
+        assert.equal(readiness.quizReady, false);
+        throw new Error('rollback readiness fixture');
+      });
+    }, /rollback readiness fixture/);
+
+    async function concurrentStart(actor) {
+      const pair = await Promise.all([startReserve(actor), startReserve(actor)]);
+      assert.deepEqual(pair.map(response => response.status).sort(), [200, 201]);
+      assert.equal(pair[0].body.data.reviewAttemptId, pair[1].body.data.reviewAttemptId);
+      return data(observe('reserveStart', pair.find(response => response.status === 201)), 201);
+    }
+    const firstAttempt = await concurrentStart(learner);
+    assert.equal(firstAttempt.reviewType, 'RESERVE');
+    assert.equal(firstAttempt.answers[0].questionId, first.questionId);
+    assert.notEqual(firstAttempt.reviewAttemptId, originalStart.reviewAttemptId);
+    assert.equal(data(await readReserve(learner)).reviewAttemptId, firstAttempt.reviewAttemptId);
+    assert.equal((await readAttempt(other, firstAttempt.reviewAttemptId)).status, 404);
+    function payload(attempt, index) {
+      const { questionId, submissionId, question } = attempt.answers[0];
+      return { questionId, submissionId, choiceId: question.choices[index].choiceId };
+    }
+    const originalGraded = data(observe('originalGraded', await submitSlot(learner, originalStart, payload(originalStart, 0))));
+    assert.equal(originalGraded.status, 'COMPLETED');
+    assert.ok(originalGraded.result.explanation);
+    const retryOriginal = data(await http('POST', `${originalUrl}/attempts`, learner), 201);
+    assert.equal((await submitSlot(learner, firstAttempt, { ...payload(firstAttempt, 0), questionId: pending.questionId })).status, 409);
+    const before = await counts(learner, opened.attemptId);
+    const pair = await Promise.all([submitSlot(learner, firstAttempt, payload(firstAttempt, 1)),
+      submitSlot(learner, firstAttempt, payload(firstAttempt, 1))]);
+    const results = pair.map(response => data(response));
+    assert.equal(results.filter(value => value.result.duplicate === true).length, 1);
+    observe('reserveGraded', pair.find(response => !response.body.data.result.duplicate));
+    assert.ok(results.every(value => value.status === 'COMPLETED' && value.submittedCount === 1 && !value.result.isCorrect));
+    assert.equal((await submitSlot(learner, firstAttempt, payload(firstAttempt, 0))).status, 409);
+    assert.deepEqual(await counts(learner, opened.attemptId), before);
+    const halfway = data(observe('halfway', await readReserve(learner)));
+    assert.equal(halfway.completedCount, 1);
+    assert.equal(halfway.progressPercent, 50);
+    assert.equal(halfway.nextQuestion.questionId, slower.questionId);
+    assert.equal(data(await readAttempt(learner, firstAttempt.reviewAttemptId)).status, 'COMPLETED');
+    const update = await fixture({ questionCode: first.questionCode, version: 2, supersedesQuestionId: first.questionId,
+      difficulty: 'BEGINNER', questionCategory: 'CONCEPT' });
+    assert.equal(data(await readReserve(learner)).nextQuestion.questionId, slower.questionId);
+
+    await priorAnswer(other, original.questionId, false);
+    const otherOverview = data(await readReserve(other));
+    assert.equal(otherOverview.completedCount, 0);
+    assert.equal(otherOverview.nextQuestion.questionId, update.questionId);
+    const secondAttempt = data(await startReserve(learner), 201);
+    const replace = await fixture({ questionCode: slower.questionCode, version: 2, supersedesQuestionId: slower.questionId });
+    await db.getRepository(E.Question).update(slower.questionId, { status: 'RETIRED' });
+    assert.equal((await readAttempt(learner, secondAttempt.reviewAttemptId)).status, 404);
+    assert.equal((await submitSlot(learner, secondAttempt, payload(secondAttempt, 0))).status, 404);
+    const replaced = data(await startReserve(learner), 201);
+    assert.equal(replaced.answers[0].questionId, replace.questionId);
+    assert.equal((await db.getRepository(E.ReviewAttempt).findOneByOrFail({
+      reviewAttemptId: secondAttempt.reviewAttemptId,
+    })).status, 'ABANDONED');
+    data(await submitSlot(learner, replaced, payload(replaced, 0)));
+    const exhausted = data(observe('exhausted', await readReserve(learner)));
+    assert.deepEqual(exhausted, { ...ready, completedCount: 2, progressPercent: 100, isComplete: true,
+      state: 'EXHAUSTED', reviewAttemptId: null, nextQuestion: null });
+    const exhaustedStart = observe('exhaustedStart', await startReserve(learner));
+    assert.equal(exhaustedStart.status, 409);
+    assert.equal(exhaustedStart.body.details.state, 'EXHAUSTED');
+    assert.equal(data(await readReserve(other)).completedCount, 0);
+    await db.getRepository(E.Question).update(reserveRows, { status: 'RETIRED' });
+    const unavailable = data(observe('unavailable', await readReserve(learner)));
+    assert.equal(unavailable.state, 'UNAVAILABLE');
+    assert.equal(unavailable.nextQuestion, null);
+    await db.getRepository(E.Question).update(original.questionId, { status: 'RETIRED' });
+    try {
+      assert.equal((await http('POST', `${originalUrl}/attempts`, learner)).status, 404);
+      assert.equal((await db.getRepository(E.ReviewAttempt).findOneByOrFail({
+        reviewAttemptId: retryOriginal.reviewAttemptId,
+      })).status, 'ABANDONED');
+    } finally {
+      await db.getRepository(E.Question).update(original.questionId, { status: 'PUBLISHED' });
+    }
+    assert.equal(aiCalls, 0);
+    if (process.env.LEREN_REVIEW_HTTP_EVIDENCE_PATH) {
+      await writeFile(process.env.LEREN_REVIEW_HTTP_EVIDENCE_PATH, JSON.stringify(evidence, null, 2) + '\n');
+    }
+  });
 
   await t.test('review note reuses one active attempt and can start again after completion', async () => {
     const actor = await user('복습노트');

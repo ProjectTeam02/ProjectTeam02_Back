@@ -1,0 +1,119 @@
+# Issue #215 학습자 추가 문항 요청과 검수
+
+## 프론트·백엔드 계약
+
+경로는 `/api/v1/reviews/items/{questionId}/reserve/generation`입니다. `questionId`에는 오답 목록에서 얻은 **실제 오답 원문 버전** `originalQuestionId`를 사용합니다. POST와 GET 모두 본인 Bearer 토큰이 필요하고 쿼리와 본문을 생략합니다.
+
+| 요청 | 응답 |
+| --- | --- |
+| POST + `Idempotency-Key` | 새 예약 202와 `data.job.status=ACCEPTED`, 기존 작업 재사용 200을 반환합니다. 키는 공백 없는 ASCII 1~100자이며 같은 버튼 요청을 재전송할 때 유지합니다. 사용자가 소진 화면에서 명시적으로 요청할 때 호출합니다. |
+| GET | `data.job`에 본인·개념의 최신 작업을 반환합니다. 이력이 없으면 null입니다. 화면 진입·재접속 시에는 GET을 사용합니다. |
+| 기존 예비 GET·POST | READY 후 예비 조회·시작 경로를 다시 호출합니다. 서버가 승인된 본인 문항을 예비 풀에 추가하고, 기존 응시·제출·결과로 처리합니다. |
+
+작업 DTO는 `requestId`, `conceptId`, `status`, `questionCount`, `failureCode`, `requestedAt`, `generationCompletedAt`을 반환합니다. `questionCount`는 저장된 문항 수입니다. 문항 내용, 보기, 정답, 출처 상세는 작업 DTO에 포함되지 않습니다.
+
+| 상태 | 서버 판정 |
+| --- | --- |
+| `ACCEPTED` | DB 예약 커밋 완료. 아직 전송권 획득 전입니다. |
+| `GENERATING` | 조건부 UPDATE로 전송권을 획득했습니다. |
+| `PENDING_REVIEW` | 생성기 결과를 검사해 문항·보기를 저장했습니다. 사람 승인 대기 중입니다. |
+| `READY` | 검수 승인과 버전이 일치하는 현재 승인 근거를 갖춘 요청자 전용 문항이 있습니다. 남은 문제는 예비 GET의 진행률로 확인합니다. |
+| `FAILED` | 생성·저장·검수 실패, 승인 효력 상실 또는 전송 유효 시간 만료입니다. 원인은 정규화된 `failureCode`로 구분합니다. |
+
+오답 증거가 없으면 404, 미인증이면 401입니다. 시작 가능한 작업이 없고 현재 풀이 상태가 `AVAILABLE`, `EMPTY`, `UNAVAILABLE`이면 409입니다. `details.state`로 사유를 구분합니다. 예비가 소진됐어도 어댑터와 정책이 없으면 503 `REVIEW_GENERATOR_NOT_CONFIGURED`입니다. 진행·검수 대기 중에는 다른 키를 보내도 기존 작업을 반환하며, 그 키를 나중에 재전송해도 같은 작업을 반환합니다. 성공한 배치까지 푼 다음 명시적으로 요청하면 새 키로 별도 작업을 예약할 수 있습니다. 실패 또는 불확실한 결과에 대한 재요청은 현 구현에서 기존 실패를 반환하며, 자동 재호출 정책은 합의 후 추가합니다.
+
+### 요청 예시
+
+```http
+POST /api/v1/reviews/items/{originalQuestionId}/reserve/generation
+Authorization: Bearer <accessToken>
+Idempotency-Key: user-action-unique-key
+```
+
+격리 통합 테스트에서 새 명시 요청은 202, 동시 재전송은 200과 같은 작업 ID를 반환했습니다. GET에서 `GENERATING → PENDING_REVIEW → READY` 전이를 확인했습니다. 이때 생성 대기에는 저장 문항 0개, 검수 대기에는 테스트용 배치 2개가 집계됐습니다. 모의 전송 실패는 GET 200의 `FAILED`와 `GENERATOR_OUTCOME_UNKNOWN`을 반환했습니다. 전체 관측 응답은 통합 테스트에 `LEREN_GENERATION_EVIDENCE_PATH`를 지정해 JSON으로 기록할 수 있습니다.
+
+## 저장·동시성·복구
+
+`tutor.ai_requests`의 `QUESTION_GEN`, `RESERVED/SUCCEEDED/FAILED`, `user_id`, 고유 멱등 키, `knowledge_scope`를 사용합니다. 학습자 작업은 `knowledge_scope.learnerReview`로 구분해 기존 내부 생성 작업과 공존합니다. 요청은 사용자 잠금과 사용자·개념 잠금 순으로 검사합니다. 복습 시작·제출과 같은 사용자 잠금을 사용해 소진 판정과 예약을 직렬화합니다. 다른 요청 키는 기존 작업에 중복 키로 기록합니다.
+
+예약 트랜잭션 종료 후 단 한 프로세스가 조건부 UPDATE로 전송권을 획득합니다. 생성기 호출 동안 DB 트랜잭션을 열지 않습니다. 문항·보기를 저장할 때 작업 행을 다시 잠그고 유효 시간을 확인한 뒤 작업 상태를 같은 트랜잭션에서 갱신합니다. PostgreSQL 시각 기준 유효 시간이 넘으면 GET이나 POST에서 만료 처리합니다. 전송 전 만료는 `DISPATCH_EXPIRED`, 전송 이후 결과 불확실은 `GENERATOR_OUTCOME_UNKNOWN`입니다. 뒤늦은 결과는 저장할 수 없습니다. 장기 큐나 자동 재시도 대신 다음 조회·요청에서 만료를 확정하는 방식입니다.
+
+중복 문항은 같은 개념의 기존 문항과 새 배치 내 본문을 유니코드 정규화, 공백 정리, 대소문자 통일 후 비교합니다. 동일 개념 저장·승인에 DB 잠금을 사용합니다. 의미가 같은 변형은 사람 검수에서 판단합니다.
+
+## DB·검수 담당자
+
+승인 상태, 검수자 UUID, 검수 시각, 의견은 기존 문항 컬럼에 기록합니다. `generationRequestId`로 예약에 연결합니다. 개인 생성 문항은 복습 전용이고 배치가 완성되면 `REVIEW_PENDING`으로 저장됩니다. 초안 수신 키와 학습자 인증에는 승인 권한이 없습니다. 앱 서버의 DB 역할도 검수 명령에서 거부됩니다.
+
+팀이 승인한 문항 DB 작업자가 검수 후 다음 명령을 실행할 수 있습니다. 배치 승인과 반려는 각각 원자적으로 처리됩니다.
+
+```text
+node scripts/review-learner-generated-questions.js <requestId> <reviewerUserId> <APPROVE|REJECT> "<검수 의견>"
+```
+
+기존 migration DB 연결 설정을 사용하며 실제 DB 세션은 문항 테이블 소유 역할의 권한을 보유해야 합니다. 승인 시 검수 작업자 연결에도 `ai.rag_documents` 메타데이터 읽기 권한이 필요합니다. 문항에 검수자를 저장하고, 작업에는 실제 DB 역할과 검수 결정을 함께 기록합니다. 승인 시 개념, 복습 용도, 보기·설명·피드백, 문서 버전과 현행 승인·라이선스를 다시 검사합니다. 풀이 시에도 근거를 확인하므로 승인 후 철회 또는 버전 교체가 있으면 접근이 차단됩니다. 요청자에게만 제공하며 공용·일반 Stage·Boss 은행에 배정하지 않습니다. 스키마 Migration은 없습니다.
+
+## 생성기 담당자 인계
+
+실제 네트워크 주소·인증·운영 정책이 확정되면 `src/modules/questions/learner-question-generator.js`에서 구현체와 정책을 연결합니다. 현재 이 파일은 생성기와 정책을 제공하지 않습니다. 이전 내부 FastAPI 생성 서비스는 별도 요청 구조를 사용하므로 동작을 유지합니다. 이번 경로는 기존 초안 검증, 문항·보기 저장 및 출처 승인 확인을 공유합니다.
+
+| 계약 | 구현 기준 |
+| --- | --- |
+| 확정 · 백엔드 내부 호출 | `generator.generate(input, { signal })`을 호출합니다. 서버에서 조립한 맥락과 UUID `requestId`만 전달하며 사용자 ID, 이메일, 세션을 전달하지 않습니다. |
+| 확정 · 결과 저장 | 응답의 작업 UUID·개념 UUID가 입력과 일치해야 합니다. 보기 4개·정답 1개, 공통 해설, 오답별 피드백과 요청 학습 목표, 승인된 근거의 정확한 버전을 검사합니다. 유효한 배치도 사람 검수 전까지 풀이할 수 없습니다. |
+| 임시 · 아래 JSON | 모의 어댑터와 백엔드의 경계에서 사용하는 구조입니다. 네트워크 전송 형태, 실제 엔드포인트, 인증은 AI 담당자와 합의합니다. |
+| 임시 · 멱등성·타임아웃 | 실제 어댑터는 `requestId`를 상관관계·중복 방지 키로 사용하는 방안을 합의해야 합니다. 확정 실패는 모의 계약의 `{requestId, conceptId, status: "FAILED"}`로 표현하며 `GENERATOR_REPORTED_FAILURE`가 됩니다. 전송 실패·타임아웃은 adapter reject로 전달하며 `GENERATOR_OUTCOME_UNKNOWN`으로 기록합니다. 타임아웃 후 백엔드가 같은 작업을 다시 호출하지 않습니다. |
+| 운영 미확정 | 생성 개수·사용자별 이용량·타임아웃 예산·실패 재시도 정책에 운영 기본값을 부여하지 않았습니다. 연결 시 구현체와 명시적인 `policy.enabled: true`, 생성 개수 및 타임아웃 값이 함께 필요합니다. |
+
+모의 어댑터 입력 예시입니다. 원문의 학습 목표가 없으면 같은 개념의 적격 기존 문항에서 저장된 학습 목표를 모읍니다. 승인된 명시 목표가 없거나 문서 버전·라이선스를 확인할 수 없으면 예약을 차단합니다.
+
+```json
+{
+  "requestId": "5b513377-db31-4c07-86f3-3e38f664ab51",
+  "concept": {
+    "conceptId": "fca95c82-40e4-4827-a08a-5b40344a4eae",
+    "conceptCode": "ECON-COST",
+    "title": "기회비용"
+  },
+  "learningObjectives": ["선택 상황에서 기회비용을 설명한다"],
+  "sources": [{"documentId": "approved-economy", "documentVersion": "v1"}],
+  "original": {
+    "questionId": "b726b8a8-5241-4374-b3a5-2c1b50fa8971",
+    "questionCode": "ECON-COST-01",
+    "version": 2,
+    "questionText": "포기한 대안 중 어떤 가치를 비교해야 할까요?",
+    "explanation": "차선 대안의 가치를 비교합니다.",
+    "selectedWrongChoice": {"text": "모든 대안의 가치를 더한다", "feedbackText": "차선 대안 하나와 비교합니다."}
+  },
+  "existingQuestions": [{
+    "questionCode": "ECON-COST-02",
+    "version": 1,
+    "questionText": "아르바이트와 수업 중 하나를 고를 때의 기회비용은?",
+    "difficulty": "BEGINNER",
+    "questionCategory": "SCENARIO"
+  }],
+  "requested": {"questionCount": 1, "questionCategory": "SCENARIO", "difficulty": "BEGINNER"}
+}
+```
+
+모의 어댑터 성공 출력 예시입니다. `questionCount`가 1인 테스트 계약을 사용한 예입니다.
+
+```json
+{
+  "requestId": "5b513377-db31-4c07-86f3-3e38f664ab51",
+  "conceptId": "fca95c82-40e4-4827-a08a-5b40344a4eae",
+  "questions": [{
+    "questionText": "토요일에 여행 대신 5만 원을 벌 수 있는 일을 택했다면 비교해야 하는 대안은?",
+    "questionCategory": "SCENARIO",
+    "difficulty": "BEGINNER",
+    "learningObjective": "선택 상황에서 기회비용을 설명한다",
+    "explanation": "포기한 대안인 여행의 가치를 비교합니다.",
+    "sources": [{"documentId": "approved-economy", "documentVersion": "v1"}],
+    "choices": [
+      {"text": "포기한 여행의 가치", "isCorrect": true},
+      {"text": "벌어들인 5만 원", "isCorrect": false, "feedbackText": "이는 선택한 대안의 수입입니다."},
+      {"text": "여행 가치와 벌어들인 돈의 합", "isCorrect": false, "feedbackText": "포기한 대안의 가치에 집중합니다."},
+      {"text": "선택과 관계없는 지출", "isCorrect": false, "feedbackText": "선택 때문에 포기한 대안을 찾습니다."}
+    ]
+  }]
+}
+```

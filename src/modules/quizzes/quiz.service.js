@@ -29,6 +29,7 @@ function service(dataSource = AppDataSource) {
           .having('COUNT(*) = 4 AND COUNT(*) FILTER (WHERE choice.isCorrect) = 1')
           .getQuery();
         questions.where('question.status = :status', { status: PUBLIC_QUESTION_STATUS })
+          .andWhere('question.isReviewReserve = false')
           .andWhere(`EXISTS ${answerKey}`)
           .orderBy('question.createdAt', 'ASC').addOrderBy('question.questionId', 'ASC');
         if (query.conceptId) questions.andWhere('question.conceptId = :conceptId', { conceptId: query.conceptId });

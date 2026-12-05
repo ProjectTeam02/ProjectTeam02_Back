@@ -19,6 +19,7 @@ const conceptRoutes = require('../modules/concepts/concept.routes');
 const characterRoutes = require('../modules/characters/character.routes');
 const extendedApiRoutes = require('../modules/extended-api/extended-api.routes');
 const deviceRoutes = require('../modules/devices/device.routes');
+const learnerGenerationRoutes = require('../modules/questions/learner-generation.routes');
 
 const router = express.Router();
 
@@ -36,6 +37,7 @@ router.use('/topics', topicRoutes);
 router.use('/stages', stageRoutes);
 router.use('/concepts', conceptRoutes);
 router.use('/character-classes', characterRoutes);
+router.use(learnerGenerationRoutes());
 // 확장 API 경로와 기존 경로의 호환 alias
 router.use(extendedApiRoutes);
 

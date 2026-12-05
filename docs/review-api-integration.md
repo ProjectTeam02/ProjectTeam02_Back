@@ -2,6 +2,8 @@
 
 공통 경로는 `/api/v1`이며 모든 요청에 `Authorization: Bearer <accessToken>`이 필요합니다. 신규 시작과 재개는 같은 응답 본문을 사용합니다.
 
+선택한 오답 원문, 예비 문항 및 DB 적재 계약은 [Issue #215 1차 연동 가이드](review-original-reserve-api.md)에 있습니다.
+
 | API | 성공 | 동작 |
 | --- | --- | --- |
 | `GET /reviews/due?date=YYYY-MM-DD` | 200 | 요청 날짜 이하의 본인 자동 임무를 반환합니다. 날짜 생략 시 서울의 오늘입니다. 미래 조회로 미래 임무가 `AVAILABLE`이 되지는 않습니다. |

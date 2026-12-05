@@ -248,6 +248,7 @@ export enum ReviewAttemptType {
   Auto = 'AUTO',
   Recommended = 'RECOMMENDED',
   Single = 'SINGLE',
+  Reserve = 'RESERVE',
 }
 
 /** 복습 진입 화면 — DB 타입: review_entry_point */
