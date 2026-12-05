@@ -78,8 +78,15 @@ jobs:
         run: npm run test:wrong-answer-collection:pg
       - name: 5-1b. 학습자 추가 문항 생성·검수·복습 (모의 생성기와 실제 PostgreSQL)
         env:
-          LEREN_LEARNER_GENERATION_PG_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local","adminPassword":"admin_ci"}'
-        run: node --test test/integration/learner-generation-postgres.test.js
+          PGPASSWORD: admin_ci
+          LEREN_LEARNER_GENERATION_PG_CONFIG: '{"port":5432,"database":"leren_learner_generation","username":"app_user","password":"app_local","adminPassword":"admin_ci"}'
+        run: |
+          createdb -h localhost -U leren_admin leren_learner_generation
+          for fixture in 01_app_schema 02_ai_schema 03_ai_tables; do
+            psql -h localhost -U leren_admin -d leren_learner_generation -v ON_ERROR_STOP=1 -f "database/sql/init/$fixture.sql"
+          done
+          DB_NAME=leren_learner_generation npm run db:migrate
+          node --test test/integration/learner-generation-postgres.test.js
       - name: 5-2. 학습 알림 대상·중복 방지 (실제 PostgreSQL)
         env:
           LEREN_EXTENDED_API_PG_TEST_CONFIG: '{"port":5432,"database":"leren","username":"app_user","password":"app_local"}'

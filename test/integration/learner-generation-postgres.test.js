@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { randomBytes, randomInt, randomUUID } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { writeFile } = require('node:fs/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 const express = require('express');
@@ -111,7 +111,12 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
   async function fixtures(withReserve = true) {
     serial += 1;
     const tag = `LG-${suffix}-${serial}`;
-    const topic = await save(E.Topic, { topicCode: tag, topicNo: randomInt(20000, 24000), title: '생성 테스트 지역', status: 'PUBLISHED' });
+    const [{ topicNo }] = await db.query(`
+      SELECT candidate AS "topicNo" FROM generate_series(20000, 23999) AS candidate
+      WHERE NOT EXISTS (SELECT 1 FROM content.topics WHERE topic_no = candidate)
+      ORDER BY candidate LIMIT 1
+    `);
+    const topic = await save(E.Topic, { topicCode: tag, topicNo, title: '생성 테스트 지역', status: 'PUBLISHED' });
     const documentId = `document-${tag}`;
     await operator.query(`
       INSERT INTO ai.rag_documents
