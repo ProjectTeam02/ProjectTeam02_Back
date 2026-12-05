@@ -1088,6 +1088,7 @@ Table review.review_submissions {
   indexes {
     (review_attempt_id, review_item_id) [unique]
     (review_attempt_id, sequence_no) [unique]
+    (question_id, review_attempt_id) [note: '문항별 복습 제출 조회 (튜터 재평가 후보)']
   }
 }
 
