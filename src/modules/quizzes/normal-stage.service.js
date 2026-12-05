@@ -59,7 +59,7 @@ async function questionAt(manager, attempt, questionOrder, expectedType) {
 async function currentQuestion(manager, attempt, expectedType) {
   if (attempt.status !== 'IN_PROGRESS') return null;
   const mapping = await questionAt(manager, attempt, attempt.submittedCount + 1, expectedType);
-  if (!mapping || mapping.question?.status !== PUBLIC_QUESTION_STATUS) {
+  if (!mapping || mapping.question?.status !== PUBLIC_QUESTION_STATUS || mapping.question.isReviewReserve) {
     throw AppError.unavailable('진행 중인 응시의 문항 구성이 올바르지 않습니다.');
   }
   const choices = await repository(manager, QuestionChoice).find({
@@ -299,7 +299,9 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
           const order = attempt.submittedCount + 1;
           if (order > attempt.maxQuestionCount) throw AppError.conflict('제출 가능한 문항 수를 초과했습니다.');
           const mapping = await questionAt(manager, attempt, order, expectedType);
-          if (!mapping || mapping.question?.status !== PUBLIC_QUESTION_STATUS) throw AppError.unavailable('현재 문항을 찾을 수 없습니다.');
+          if (!mapping || mapping.question?.status !== PUBLIC_QUESTION_STATUS || mapping.question.isReviewReserve) {
+            throw AppError.unavailable('현재 문항을 찾을 수 없습니다.');
+          }
           if (mapping.questionId !== questionId) throw AppError.conflict('현재 제출 가능한 문항이 아닙니다.');
           const previous = await submissionRepo.findOneBy({ attemptId, questionId });
           if (previous) throw AppError.conflict('이미 제출한 문제입니다.');

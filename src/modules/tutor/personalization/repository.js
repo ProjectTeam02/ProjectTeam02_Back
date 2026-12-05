@@ -59,6 +59,7 @@ SELECT q.question_id, q.question_code, q.version, c.concept_code, q.difficulty
   JOIN content.concepts c ON c.concept_id = q.concept_id
   JOIN content.topics t ON t.topic_id = c.topic_id
  WHERE q.status = 'PUBLISHED'
+   AND NOT q.is_review_reserve
    AND c.status = 'PUBLISHED'
    AND t.status = 'PUBLISHED'
    AND c.concept_code = $2

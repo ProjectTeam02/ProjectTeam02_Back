@@ -43,6 +43,10 @@ export class Question {
   @JoinColumn({ name: 'concept_id', foreignKeyConstraintName: 'questions_concept_id_fkey' })
   concept?: Concept;
 
+  /** 일반 Stage와 Boss에 배정하지 않는 복습 전용 예비 문항. */
+  @Column({ name: 'is_review_reserve', type: 'boolean', default: false })
+  isReviewReserve!: boolean;
+
   /** 문항 유형 */
   @Column({ name: 'question_type', type: 'enum', enum: QuestionType, enumName: 'question_type', default: QuestionType.MultipleChoice })
   questionType!: QuestionType;

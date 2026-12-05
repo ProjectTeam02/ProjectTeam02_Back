@@ -1,0 +1,410 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { randomBytes, randomUUID } = require('node:crypto');
+const { writeFile } = require('node:fs/promises');
+const { setTimeout: delay } = require('node:timers/promises');
+const express = require('express');
+const { DataSource } = require('typeorm');
+const listen = require('../helpers/listen-test-server');
+
+const config = process.env.LEREN_LEARNER_GENERATION_PG_CONFIG;
+
+test('learner generation through Express, two services and PostgreSQL', { skip: !config, timeout: 120000 }, async t => {
+  const E = require('@leren/database');
+  const env = require('../../src/config/env');
+  const { issueAccessToken } = require('../../src/common/utils/token.util');
+  const makeService = require('../../src/modules/questions/learner-generation.service');
+  const makeRoutes = require('../../src/modules/questions/learner-generation.routes');
+  const review = require('../../src/modules/questions/learner-generation-review.service');
+  const app = require('../../src/app');
+  const oldSecret = env.jwtAccessSecret;
+  const db = E.AppDataSource;
+  const originalOptions = { ...db.options };
+  const pg = JSON.parse(config);
+  const shared = { host: '127.0.0.1', port: pg.port, database: pg.database, username: pg.username,
+    password: pg.password, ssl: false, synchronize: false, migrationsRun: false };
+  db.setOptions(shared);
+  const replica = new DataSource({ ...db.options });
+  const operator = new DataSource({ ...db.options, username: 'leren_admin', password: pg.adminPassword });
+  const servers = [];
+  t.after(async () => {
+    for (const server of servers) await new Promise(resolve => server.close(resolve));
+    for (const connection of [replica, operator, db]) if (connection.isInitialized) await connection.destroy();
+    db.setOptions(originalOptions);
+    env.jwtAccessSecret = oldSecret;
+  });
+  await Promise.all([db.initialize(), replica.initialize(), operator.initialize()]);
+  env.jwtAccessSecret = randomBytes(32).toString('hex');
+  const suffix = randomBytes(4).toString('hex');
+  const save = (entity, value) => db.getRepository(entity).save(value);
+  const observations = {};
+  const started = [];
+  const behavior = new Map();
+  const policy = { enabled: true, questionCount: 2, timeoutMs: 15000 };
+  function responseFor(input) {
+    return { requestId: input.requestId, conceptId: input.concept.conceptId, questions: [1, 2].map(index => ({
+      questionText: `새로운 예비 문항 ${input.requestId} #${index}`,
+      explanation: '개념과 선택지에 대한 공통 해설',
+      questionCategory: input.requested.questionCategory, difficulty: input.requested.difficulty,
+      learningObjective: input.learningObjectives[0],
+      sources: input.sources,
+      choices: [1, 2, 3, 4].map(position => ({
+        text: `생성 보기 ${position}`, isCorrect: position === 1, ...(position !== 1 ? { feedbackText: '각 오답의 피드백' } : {}),
+      })),
+    })) };
+  }
+  const generator = {
+    async generate(input, { signal }) {
+      const entry = { input, signal };
+      started.push(entry);
+      const override = behavior.get(input.concept.conceptId);
+      return override ? override(input) : responseFor(input);
+    },
+  };
+  const primaryService = makeService(db, { generator, policy });
+  const secondaryService = makeService(replica, { generator, policy });
+
+  async function serverFor(service) {
+    const actual = !service ? app : express()
+      .use(express.json()).use('/api/v1', makeRoutes(service))
+      .use(require('../../src/common/middleware/error.middleware')).use(app);
+    const server = await listen(actual);
+    servers.push(server);
+    return `http://127.0.0.1:${server.address().port}/api/v1`;
+  }
+  const [api, second, disabled] = await Promise.all([
+    serverFor(primaryService), serverFor(secondaryService), serverFor(),
+  ]);
+  async function http(base, actor, method, path, { key, body } = {}) {
+    const response = await fetch(base + path, {
+      method, headers: {
+        ...(actor && { authorization: `Bearer ${actor.token}` }),
+        ...(key && { 'Idempotency-Key': key }),
+        ...(body && { 'content-type': 'application/json' }),
+      }, body: body && JSON.stringify(body),
+    });
+    const json = await response.json();
+    return { status: response.status, body: json };
+  }
+  function data(response, status = 200) {
+    assert.equal(response.status, status, JSON.stringify(response.body));
+    return response.body.data;
+  }
+  async function eventually(run, predicate) {
+    for (let index = 0; index < 150; index += 1) {
+      const value = await run();
+      if (predicate(value)) return value;
+      await delay(30);
+    }
+    assert.fail('Expected state was not reached');
+  }
+  const operatorAccount = await save(E.User, { nickname: `LG-op-${suffix}` });
+  async function actor(label) {
+    const user = await save(E.User, { nickname: `LG-${label}-${suffix}` });
+    const session = await save(E.UserSession, {
+      userId: user.userId, loginMethod: 'EMAIL', refreshTokenHash: randomBytes(32).toString('hex'),
+      expiresAt: new Date(Date.now() + 600000),
+    });
+    return { userId: user.userId, token: issueAccessToken(user, session.sessionId) };
+  }
+  let serial = 0;
+  async function fixtures(withReserve = true) {
+    serial += 1;
+    const tag = `LG-${suffix}-${serial}`;
+    const [{ topicNo }] = await db.query(`
+      SELECT candidate AS "topicNo" FROM generate_series(20000, 23999) AS candidate
+      WHERE NOT EXISTS (SELECT 1 FROM content.topics WHERE topic_no = candidate)
+      ORDER BY candidate LIMIT 1
+    `);
+    const topic = await save(E.Topic, { topicCode: tag, topicNo, title: '생성 테스트 지역', status: 'PUBLISHED' });
+    const documentId = `document-${tag}`;
+    await operator.query(`
+      INSERT INTO ai.rag_documents
+        (document_id, source_id, title, source, version, review_status, license_review_status, content_hash)
+      VALUES ($1, $1, '승인 문서', 'fixture', 'v1', 'approved', 'APPROVED', $2)
+    `, [documentId, randomBytes(32).toString('hex')]);
+    const concept = await save(E.Concept, {
+      conceptCode: tag, topicId: topic.topicId, title: '경제 학습 개념', status: 'PUBLISHED',
+      reviewedBy: operatorAccount.userId, reviewedAt: new Date(), sourceDocumentIds: [documentId],
+    });
+    const stage = await save(E.Stage, {
+      stageCode: tag, topicId: topic.topicId, stageNo: 1, stageType: 'NORMAL', status: 'PUBLISHED',
+      title: '복습 원문 Stage', maxQuestionCount: 3, initialMonsterHp: 2, requiredCorrectCount: 2,
+      rewardTotalExp: 10, rewardEconomyExp: 5, rewardCoin: 3,
+    });
+    async function question(kind, reserve) {
+      const question = await save(E.Question, {
+        questionCode: `${tag}-${kind}`, conceptId: concept.conceptId,
+        questionText: `기존 ${kind} 문항`, explanation: '원문 공통 해설', isReviewReserve: reserve,
+        status: reserve ? 'APPROVED' : 'PUBLISHED', generatedBy: 'MANUAL',
+        learningObjective: '예시에서 원리를 설명한다', difficulty: 'BEGINNER', questionCategory: 'SCENARIO',
+      });
+      const choices = await save(E.QuestionChoice, [1, 2, 3, 4].map(baseOrder => ({
+        questionId: question.questionId, baseOrder, choiceText: `기존 보기 ${baseOrder}`,
+        isCorrect: baseOrder === 1, feedbackText: baseOrder === 2 ? '원문에서 선택한 오답의 근거' : null,
+      })));
+      return { ...question, choices };
+    }
+    const original = await question('original', false);
+    const reserve = withReserve ? await question('reserve', true) : null;
+    const root = `/reviews/items/${original.questionId}/reserve`;
+    const gen = `${root}/generation`;
+    async function addWrong(learner) {
+      const attempt = await save(E.LearningAttempt, {
+        userId: learner.userId, stageId: stage.stageId, attemptNo: 1, attemptType: 'PLAY', mode: 'START',
+        status: 'ABANDONED', endReason: 'ABANDONED', maxQuestionCount: 3, requiredCorrectCount: 2,
+        initialHp: 2, finalHp: 1, submittedCount: 1, correctCount: 0, endedAt: new Date(),
+      });
+      await save(E.QuestionSubmission, {
+        submissionId: randomUUID(), attemptId: attempt.attemptId, questionId: original.questionId, sequenceNo: 1,
+        choiceId: original.choices[1].choiceId, displayedChoiceOrder: original.choices.map(choice => choice.choiceId),
+        selectedPosition: 2, isCorrect: false, hpBefore: 2, hpAfter: 1,
+      });
+    }
+    return { root, gen, concept, topic, stage, original, reserve, documentId, addWrong };
+  }
+  const start = (base, who, entry, key) => http(base, who, 'POST', entry.gen, { key });
+  const state = async (base, who, entry) => data(await http(base, who, 'GET', entry.gen)).job;
+  const waitFor = (who, entry, status) => eventually(() => state(second, who, entry), job => job?.status === status);
+  const linked = requestId => db.getRepository(E.Question).findBy({ generationRequestId: requestId });
+  async function submit(who, attempt) {
+    const slot = attempt.answers[0];
+    return data(await http(api, who, 'POST', `/review-attempts/${attempt.reviewAttemptId}/answers`, { body: {
+      submissionId: slot.submissionId, questionId: slot.questionId, choiceId: slot.question.choices[0].choiceId,
+    } }));
+  }
+  async function exhaust(who, entry) {
+    const attempt = data(await http(api, who, 'POST', `${entry.root}/attempts`), 201);
+    assert.equal(attempt.answers[0].questionId, entry.reserve.questionId);
+    assert.equal((await submit(who, attempt)).status, 'COMPLETED');
+    assert.equal(data(await http(api, who, 'GET', entry.root)).state, 'EXHAUSTED');
+  }
+  function decide(requestId, decision = 'APPROVE', connection = operator) {
+    return review(connection, { requestId, reviewerId: operatorAccount.userId, decision, comment: '격리 검수 기록' });
+  }
+
+  await t.test('blocks empty and eligible pools, unauthorized access and unconfigured production', async () => {
+    const learner = await actor('owner');
+    const stranger = await actor('stranger');
+    const empty = await fixtures(false);
+    await empty.addWrong(learner);
+    assert.equal(data(await http(api, learner, 'GET', empty.gen)).job, null);
+    observations.empty = await start(api, learner, empty, 'empty');
+    assert.equal(observations.empty.status, 409);
+    assert.equal(observations.empty.body.details.state, 'EMPTY');
+    const ready = await fixtures();
+    await ready.addWrong(learner);
+    assert.equal((await start(api, null, ready, 'no-auth')).status, 401);
+    assert.equal((await start(api, stranger, ready, 'somebody-else')).status, 404);
+    assert.equal((await http(api, stranger, 'GET', ready.gen)).status, 404);
+    observations.notExhausted = await start(api, learner, ready, 'has-reserve');
+    assert.equal(observations.notExhausted.status, 409);
+    assert.equal(observations.notExhausted.body.details.state, 'AVAILABLE');
+    await exhaust(learner, ready);
+    observations.unconfigured = await start(disabled, learner, ready, 'disabled');
+    assert.equal(observations.unconfigured.status, 503);
+    assert.equal(observations.unconfigured.body.code, 'REVIEW_GENERATOR_NOT_CONFIGURED');
+    assert.equal((await start(api, learner, ready)).status, 422);
+    assert.equal((await http(api, learner, 'POST', ready.gen, { key: 'forgery', body: { conceptId: randomUUID() } })).status, 422);
+    assert.equal((await http(api, learner, 'GET', `${ready.gen}?requestId=${randomUUID()}`)).status, 422);
+    await operator.query("UPDATE ai.rag_documents SET license_review_status = 'PENDING' WHERE document_id = $1", [ready.documentId]);
+    assert.equal((await start(api, learner, ready, 'source-before-reserve')).body.code, 'REVIEW_SOURCES_UNAVAILABLE');
+    assert.equal(await state(api, learner, ready), null);
+    assert.equal(started.length, 0);
+  });
+
+  await t.test('deduplicates requests across instances and releases only approved, owner-specific questions', async () => {
+    const owner = await actor('happy');
+    const other = await actor('other');
+    const entry = await fixtures();
+    await entry.addWrong(owner);
+    await entry.addWrong(other);
+    await exhaust(owner, entry);
+    await exhaust(other, entry);
+    let finish;
+    behavior.set(entry.concept.conceptId, input => new Promise(resolve => {
+      finish = () => resolve(responseFor(input));
+    }));
+    const initialCalls = started.length;
+    const requests = await Promise.all([
+      start(api, owner, entry, 'original-key'), start(second, owner, entry, 'different-key'), start(api, owner, entry, 'original-key'),
+    ]);
+    assert.deepEqual(requests.map(response => response.status).sort(), [200, 200, 202]);
+    observations.accepted = requests.find(response => response.status === 202);
+    observations.reused = requests.find(response => response.status === 200);
+    const accepted = data(observations.accepted, 202).job;
+    assert.equal(accepted.status, 'ACCEPTED');
+    assert.ok(requests.every(response => response.body.data.job.requestId === accepted.requestId));
+    await eventually(() => finish, Boolean);
+    assert.equal(started.length, initialCalls + 1);
+    const { input } = started.at(-1);
+    assert.equal(input.original.questionId, entry.original.questionId);
+    assert.equal(input.original.selectedWrongChoice.feedbackText, '원문에서 선택한 오답의 근거');
+    assert.equal(input.original.explanation, '원문 공통 해설');
+    assert.deepEqual(input.sources, [{ documentId: entry.documentId, documentVersion: 'v1' }]);
+    assert.ok(input.existingQuestions.some(question => question.questionCode === entry.reserve.questionCode));
+    assert.equal(input.userId, undefined);
+    observations.generating = await http(second, owner, 'GET', entry.gen);
+    assert.equal(data(observations.generating).job.status, 'GENERATING');
+    assert.equal(await state(second, other, entry), null);
+    finish();
+    await waitFor(owner, entry, 'PENDING_REVIEW');
+    observations.pending = await http(second, owner, 'GET', entry.gen);
+    const pending = await linked(accepted.requestId);
+    assert.equal(pending.length, 2);
+    assert.ok(pending.every(question => question.status === 'REVIEW_PENDING' && question.isReviewReserve));
+    assert.equal(data(await start(second, owner, entry, 'while-pending')).job.requestId, accepted.requestId);
+    assert.equal(started.length, initialCalls + 1);
+    assert.equal(data(await http(api, owner, 'GET', entry.root)).nextQuestion, null);
+    assert.equal((await http(api, owner, 'POST', `${entry.root}/attempts`)).status, 409);
+    await assert.rejects(() => decide(accepted.requestId, 'APPROVE', db), { statusCode: 403 });
+    await operator.query("UPDATE ai.rag_documents SET version = 'v2' WHERE document_id = $1", [entry.documentId]);
+    await assert.rejects(() => decide(accepted.requestId), { statusCode: 409 });
+    await operator.query("UPDATE ai.rag_documents SET version = 'v1' WHERE document_id = $1", [entry.documentId]);
+    assert.equal((await decide(accepted.requestId)).status, 'APPROVED');
+    observations.ready = await http(second, owner, 'GET', entry.gen);
+    assert.equal(data(observations.ready).job.status, 'READY');
+    assert.ok((await linked(accepted.requestId)).every(question => question.reviewedBy === operatorAccount.userId && question.reviewedAt));
+    observations.approvedPool = await http(api, owner, 'GET', entry.root);
+    const view = data(observations.approvedPool);
+    assert.equal(view.preparedCount, 3);
+    assert.equal(view.completedCount, 1);
+    assert.ok(pending.some(question => question.questionId === view.nextQuestion.questionId));
+    assert.ok(view.nextQuestion.choices.every(choice => !choice.isCorrect && !choice.feedbackText));
+    assert.equal(data(await http(second, other, 'GET', entry.root)).preparedCount, 1);
+    assert.equal((await http(second, other, 'POST', `${entry.root}/attempts`)).status, 409);
+    const opened = data(await http(api, owner, 'POST', `${entry.root}/attempts`), 201);
+    assert.equal((await http(second, other, 'GET', `/review-attempts/${opened.reviewAttemptId}`)).status, 404);
+    assert.equal(started.length, initialCalls + 1);
+    await operator.query("UPDATE ai.rag_documents SET license_review_status = 'REJECTED' WHERE document_id = $1", [entry.documentId]);
+    assert.equal((await http(api, owner, 'GET', `/review-attempts/${opened.reviewAttemptId}`)).status, 404);
+    assert.equal(data(await http(api, owner, 'GET', entry.root)).preparedCount, 1);
+    await operator.query("UPDATE ai.rag_documents SET license_review_status = 'APPROVED' WHERE document_id = $1", [entry.documentId]);
+    const graded = await submit(owner, opened);
+    assert.equal(graded.status, 'COMPLETED');
+    assert.equal(data(await http(api, owner, 'GET', entry.root)).completedCount, 2);
+    await submit(owner, data(await http(api, owner, 'POST', `${entry.root}/attempts`), 201));
+    assert.equal(data(await http(api, owner, 'GET', entry.root)).state, 'EXHAUSTED');
+    assert.equal(data(await start(api, owner, entry, 'different-key')).job.requestId, accepted.requestId);
+    assert.equal(data(await start(api, owner, entry, 'while-pending')).job.requestId, accepted.requestId);
+    assert.equal(started.length, initialCalls + 1);
+
+    const boss = require('../../src/modules/quizzes/boss-question.repository');
+    const [{ eligible }] = await db.query(`
+      SELECT count(*)::int AS eligible FROM content.questions WHERE concept_id = $1 AND NOT is_review_reserve
+    `, [entry.concept.conceptId]);
+    await db.getRepository(E.Question).update(pending.map(question => question.questionId), { status: 'PUBLISHED' });
+    try {
+      assert.equal((await boss.eligibleCounts(db.manager)).find(row => row.topic_id === entry.topic.topicId).eligible, eligible);
+      assert.equal(data(await http(api, owner, 'GET', `/quizzes/generate?conceptId=${entry.concept.conceptId}`)).id, entry.original.questionId);
+    } finally {
+      await db.getRepository(E.Question).update(pending.map(question => question.questionId), { status: 'APPROVED' });
+    }
+    behavior.delete(entry.concept.conceptId);
+    const renewed = data(await start(api, owner, entry, 'after-exhaustion'), 202).job;
+    await waitFor(owner, entry, 'PENDING_REVIEW');
+    assert.notEqual(renewed.requestId, accepted.requestId);
+    await decide(renewed.requestId, 'REJECT');
+    assert.equal((await state(api, owner, entry)).failureCode, 'REVIEW_REJECTED');
+  });
+
+  await t.test('fails closed on invalid concept, source, duplicate, save failure, and transport errors', async () => {
+    const scenarios = [
+      ['concept', input => ({ ...responseFor(input), conceptId: randomUUID() }), 'INVALID_GENERATOR_OUTPUT'],
+      ['source', input => {
+        const result = responseFor(input);
+        result.questions[0].sources = [{ documentId: 'other-document', documentVersion: 'unknown' }];
+        return result;
+      }, 'INVALID_GENERATOR_OUTPUT'],
+      ['duplicate', input => {
+        const output = responseFor(input);
+        output.questions[0].questionText = '  기존  reserve 문항 ';
+        return output;
+      }, 'DUPLICATE_GENERATED_QUESTION'],
+      ['network', () => { throw new Error('fixture transport failure'); }, 'GENERATOR_OUTCOME_UNKNOWN'],
+      ['reported', input => ({ requestId: input.requestId, conceptId: input.concept.conceptId, status: 'FAILED' }),
+        'GENERATOR_REPORTED_FAILURE'],
+      ['rollback', input => {
+        const result = responseFor(input);
+        result.questions[1].choices[1].text = 'BLOCK_ROLLBACK_FIXTURE';
+        return result;
+      }, 'GENERATED_QUESTIONS_SAVE_FAILED'],
+    ];
+    await operator.query(`
+      ALTER TABLE content.question_choices ADD CONSTRAINT learner_generation_fixture_write_failure
+      CHECK (choice_text <> 'BLOCK_ROLLBACK_FIXTURE')
+    `);
+    try {
+      for (const [label, mock, code] of scenarios) {
+        const owner = await actor(label);
+        const entry = await fixtures();
+        await entry.addWrong(owner);
+        await exhaust(owner, entry);
+        behavior.set(entry.concept.conceptId, mock);
+        const before = started.length;
+        const created = data(await start(api, owner, entry, label), 202).job;
+        const failed = await waitFor(owner, entry, 'FAILED');
+        assert.equal(failed.failureCode, code);
+        assert.equal((await linked(created.requestId)).length, 0);
+        assert.equal(data(await start(second, owner, entry, label)).job.requestId, created.requestId);
+        assert.equal(data(await start(second, owner, entry, 'new-key')).job.requestId, created.requestId);
+        assert.equal(started.length, before + 1);
+        if (label === 'network') observations.failed = await http(second, owner, 'GET', entry.gen);
+      }
+    } finally {
+      await operator.query('ALTER TABLE content.question_choices DROP CONSTRAINT learner_generation_fixture_write_failure');
+    }
+  });
+
+  await t.test('expires lost reservations, fences late results and times out an unresponsive generator', async () => {
+    const owner = await actor('stale');
+    const entry = await fixtures();
+    await entry.addWrong(owner);
+    await exhaust(owner, entry);
+    const before = started.length;
+    const reservation = await primaryService.request(owner.userId, entry.original.questionId, 'undispatched');
+    async function expire(requestId) {
+      await operator.query(`
+        UPDATE tutor.ai_requests SET knowledge_scope = jsonb_set(knowledge_scope, '{learnerReview,expiresAt}',
+          to_jsonb(clock_timestamp() - interval '1 second')) WHERE request_id = $1
+      `, [requestId]);
+    }
+    await expire(reservation.status.requestId);
+    assert.equal((await state(second, owner, entry)).failureCode, 'DISPATCH_EXPIRED');
+    await primaryService.dispatch(reservation.dispatch);
+    assert.equal(started.length, before);
+
+    const late = await fixtures();
+    await late.addWrong(owner);
+    await exhaust(owner, late);
+    let deliver;
+    behavior.set(late.concept.conceptId, input => new Promise(resolve => {
+      deliver = () => resolve(responseFor(input));
+    }));
+    const lateReservation = await primaryService.request(owner.userId, late.original.questionId, 'late');
+    const lateJob = lateReservation.status;
+    const lateWorker = primaryService.dispatch(lateReservation.dispatch);
+    await eventually(() => deliver, Boolean);
+    await expire(lateJob.requestId);
+    const restarted = await serverFor(makeService(replica, { generator, policy }));
+    assert.equal((await state(restarted, owner, late)).failureCode, 'GENERATOR_OUTCOME_UNKNOWN');
+    deliver();
+    await lateWorker;
+    assert.equal(data(await start(restarted, owner, late, 'late-again')).job.status, 'FAILED');
+    assert.equal((await linked(lateJob.requestId)).length, 0);
+
+    const timeout = await fixtures();
+    await timeout.addWrong(owner);
+    await exhaust(owner, timeout);
+    behavior.set(timeout.concept.conceptId, () => new Promise(() => {}));
+    const short = await serverFor(makeService(replica, { generator, policy: { ...policy, timeoutMs: 1000 } }));
+    const timed = data(await start(short, owner, timeout, 'timeout'), 202).job;
+    const result = await waitFor(owner, timeout, 'FAILED');
+    assert.equal(result.failureCode, 'GENERATOR_OUTCOME_UNKNOWN');
+    assert.equal((await linked(timed.requestId)).length, 0);
+    assert.equal(started.length, before + 2);
+  });
+  if (process.env.LEREN_GENERATION_EVIDENCE_PATH) {
+    await writeFile(process.env.LEREN_GENERATION_EVIDENCE_PATH, JSON.stringify(observations, null, 2) + '\n');
+  }
+});

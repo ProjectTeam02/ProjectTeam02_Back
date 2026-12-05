@@ -4,7 +4,7 @@ const AppError = require('../../common/errors/AppError');
 const questionCount = 7;
 
 // The random draw and the preflight count use the same eligibility predicate.
-const eligibleQuestion = `question.status = 'PUBLISHED' AND concept.status = 'PUBLISHED'
+const eligibleQuestion = `question.status = 'PUBLISHED' AND NOT question.is_review_reserve AND concept.status = 'PUBLISHED'
       AND topic.status = 'PUBLISHED'
       AND NOT EXISTS (
         SELECT 1 FROM content.stage_questions AS assignment

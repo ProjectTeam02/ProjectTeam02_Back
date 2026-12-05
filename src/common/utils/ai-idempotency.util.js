@@ -12,4 +12,10 @@ function fingerprint(input) {
   return hash(JSON.stringify({ conceptId: input.conceptId.toLowerCase(), topic: input.topic,
     difficulty: input.difficulty, questionCount: input.questionCount, learningObjectives: input.learningObjectives }));
 }
-module.exports = { questionKey, fingerprint };
+
+function learnerQuestionKey(userId, conceptId, value) {
+  const validated = questionKey(value);
+  return `REVIEW_GEN:${hash(JSON.stringify([userId, conceptId, validated]))}`;
+}
+
+module.exports = { questionKey, fingerprint, learnerQuestionKey };

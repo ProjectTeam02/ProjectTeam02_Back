@@ -29,6 +29,7 @@ const reviewSubmitDto = require('../reviews/dto/reviewSubmitRequest.dto');
 const reviewResultDto = require('../reviews/dto/reviewResultResponse.dto');
 const bookmarkResponseDto = require('../reviews/dto/bookmarkResponse.dto');
 const reviewItems = require('../reviews/reviewItem.repository');
+const reviewReserve = require('../reviews/reviewReserve.repository');
 const { seoulDatePlusDays } = require('../reviews/autoReview.repository');
 const costumeRequestDto = require('../costumes/dto/purchaseCostumeRequest.dto');
 const equipCostumeRequestDto = require('../costumes/dto/equipCostumeRequest.dto');
@@ -117,20 +118,23 @@ function serializeCostume(row, owned = false, equipped = false) {
   return responseDto.costume(row, owned, equipped);
 }
 
-async function reviewItemResponse(manager, item) {
+async function reviewItemResponse(manager, item, originalQuestionId) {
   const question = item.latestQuestion;
   const choices = await repo(manager, QuestionChoice).find({ where: { questionId: question.questionId }, order: { baseOrder: 'ASC' } });
-  return responseDto.reviewItem(item, question, choices);
+  return { ...responseDto.reviewItem(item, question, choices), originalQuestionId };
 }
 
 async function inspectReviewAttempt(manager, attempt) {
+  const reserve = attempt.reviewType === 'RESERVE';
   const submissions = await repo(manager, ReviewSubmission).find({
-    where: { reviewAttemptId: attempt.reviewAttemptId }, relations: { question: true }, order: { sequenceNo: 'ASC' },
+    where: { reviewAttemptId: attempt.reviewAttemptId },
+    relations: { question: reserve ? { concept: { topic: true } } : true }, order: { sequenceNo: 'ASC' },
   });
-  if (submissions.some(row => row.question?.status !== 'PUBLISHED')) {
-    return { contentError: AppError.notFound('공개 복습 문항을 찾을 수 없습니다.') };
+  for (const { question } of submissions) {
+    const allowed = reserve ? await reviewReserve.canUseReserve(manager, attempt.userId, question) : reviewQuestionAllowed(question);
+    if (!allowed) return { contentError: AppError.notFound('공개 복습 문항을 찾을 수 없습니다.') };
   }
-  const unanswered = submissions.filter(row => !row.submittedAt).map(row => row.questionId);
+  const unanswered = reserve ? [] : submissions.filter(row => !row.submittedAt).map(row => row.questionId);
   const history = await reviewItems.submissionHistory(manager, attempt.userId, unanswered);
   if (unanswered.some(questionId => !history.has(questionId))) {
     return { contentError: AppError.notFound('복습 자격이 있는 문항을 찾을 수 없습니다.') };
@@ -152,6 +156,10 @@ async function inspectReviewAttempt(manager, attempt) {
     slots.push({ ...row, displayedChoices });
   }
   return { slots };
+}
+
+function reviewQuestionAllowed(question) {
+  return question?.status === 'PUBLISHED' && !question.isReviewReserve;
 }
 
 async function reviewAttemptResponse(manager, attempt) {
@@ -184,11 +192,8 @@ async function startReviewAttempt(userId, missionId) {
       // 이전 버전의 중복 응시도 기존 순서대로 확인한다.
       order: { startedAt: 'ASC', reviewAttemptId: 'ASC' },
     });
-    for (const active of activeAttempts) {
-      const { slots, contentError } = await inspectReviewAttempt(manager, active);
-      if (!contentError) return { attempt: responseDto.reviewAttempt(active, slots), resumed: true };
-      await attemptRepo.update({ reviewAttemptId: active.reviewAttemptId }, { status: 'ABANDONED' });
-    }
+    const existing = await resumeReviewAttempt(manager, activeAttempts);
+    if (existing) return existing;
     if (!activeAttempts.length) {
       return createReviewAttempt(manager, userId, mission, reviewType, entryPoint);
     }
@@ -208,7 +213,7 @@ async function startReviewAttempt(userId, missionId) {
 
 async function createReviewAttempt(manager, userId, mission, reviewType, entryPoint, replacing = false) {
   const conceptCode = mission?.conceptCode || null;
-  const items = await repo(manager, ReviewItem).find({ where: { userId, latestQuestion: { status: 'PUBLISHED' } },
+  const items = await repo(manager, ReviewItem).find({ where: { userId, latestQuestion: { status: 'PUBLISHED', isReviewReserve: false } },
     relations: { latestQuestion: true }, order: { lastAnsweredAt: 'ASC', firstRegisteredAt: 'ASC' } });
   const selected = items.filter(item => (conceptCode ? item.conceptCode === conceptCode : true) && (item.wrongCount > 0 || item.isBookmarked));
   const history = await reviewItems.submissionHistory(manager, userId, selected.map(item => item.latestQuestionId));
@@ -235,6 +240,10 @@ async function createReviewAttempt(manager, userId, mission, reviewType, entryPo
     throw AppError.conflict('복습할 문항이 없습니다.');
   }
 
+  return saveReviewAttempt(manager, { userId, mission, reviewType, entryPoint, conceptCode, pools });
+}
+
+async function saveReviewAttempt(manager, { userId, mission, reviewType, entryPoint, conceptCode, pools }) {
   const attemptRepo = repo(manager, ReviewAttempt);
   const attempt = await attemptRepo.save(attemptRepo.create({
     userId, missionId: mission?.missionId ?? null, reviewType, entryPoint,
@@ -244,14 +253,119 @@ async function createReviewAttempt(manager, userId, mission, reviewType, entryPo
   let sequenceNo = 0;
   for (const { item, question, choices } of pools) {
     sequenceNo += 1;
-    await submissions.save(submissions.create({ reviewAttemptId: attempt.reviewAttemptId, reviewItemId: item.reviewItemId,
+    await submissions.save(submissions.create({ reviewAttemptId: attempt.reviewAttemptId, reviewItemId: item?.reviewItemId ?? null,
       questionId: question.questionId, sequenceNo, displayedChoiceOrder: choices.map(choice => choice.choiceId),
-      choiceId: null, isCorrect: null, bookmarkChecked: item.isBookmarked, submittedAt: null }));
+      choiceId: null, isCorrect: null, bookmarkChecked: item?.isBookmarked ?? false, submittedAt: null }));
   }
   if (mission) {
     await repo(manager, ReviewMission).update({ missionId: mission.missionId }, { status: 'IN_PROGRESS' });
   }
   return { attempt: await reviewAttemptResponse(manager, attempt), resumed: false };
+}
+
+async function resumeReviewAttempt(manager, attempts, excludedCode = null) {
+  for (const active of attempts) {
+    const { slots, contentError } = await inspectReviewAttempt(manager, active);
+    if (!contentError && !slots.some(slot => slot.question.questionCode === excludedCode)) {
+      return { attempt: responseDto.reviewAttempt(active, slots), resumed: true };
+    }
+    await repo(manager, ReviewAttempt).update({ reviewAttemptId: active.reviewAttemptId }, { status: 'ABANDONED' });
+  }
+  return null;
+}
+
+function selectedActiveAttempts(manager, userId, original, reviewType) {
+  const reserve = reviewType === 'RESERVE';
+  return repo(manager, ReviewAttempt).createQueryBuilder('attempt')
+    .innerJoin(ReviewSubmission, 'slot', 'slot.reviewAttemptId = attempt.reviewAttemptId')
+    .innerJoin(Question, 'question', 'question.questionId = slot.questionId')
+    .where('attempt.userId = :userId AND attempt.reviewType = :reviewType AND attempt.status = :status', {
+      userId, reviewType, status: 'IN_PROGRESS',
+    })
+    .andWhere(reserve ? 'question.conceptId = :target' : 'slot.questionId = :target', {
+      target: reserve ? original.conceptId : original.questionId,
+    })
+    .orderBy('attempt.startedAt', 'ASC').addOrderBy('attempt.reviewAttemptId', 'ASC').getMany();
+}
+
+async function reserveOverview(manager, userId, original) {
+  const pool = await reviewReserve.findPool(manager, userId, original);
+  const next = pool.find(row => !row.completed);
+  const preparedCount = pool.length;
+  const completedCount = pool.filter(row => row.completed).length;
+  const isComplete = preparedCount > 0 && completedCount === preparedCount;
+  const unavailable = !preparedCount && await reviewReserve.hasUnavailableReserve(manager, original, userId);
+  const progress = {
+    conceptId: original.conceptId, preparedCount, completedCount,
+    progressPercent: preparedCount ? Math.floor(completedCount * 100 / preparedCount) : 0,
+    isComplete, state: isComplete ? 'EXHAUSTED' : preparedCount ? 'AVAILABLE' : unavailable ? 'UNAVAILABLE' : 'EMPTY',
+  };
+  return { progress, next };
+}
+
+async function selectedReviewOverview(userId, questionId) {
+  return AppDataSource.transaction('REPEATABLE READ', async manager => {
+    const original = await reviewItems.requireWrongOriginal(manager, userId, questionId);
+    const { progress, next } = await reserveOverview(manager, userId, original);
+    const attempts = next ? await selectedActiveAttempts(manager, userId, original, 'RESERVE') : [];
+    for (const active of attempts) {
+      const { slots, contentError } = await inspectReviewAttempt(manager, active);
+      if (!contentError && slots[0].question.questionCode !== original.questionCode) {
+        return { ...progress, reviewAttemptId: active.reviewAttemptId,
+          nextQuestion: publicQuestion(slots[0].question, slots[0].displayedChoices) };
+      }
+    }
+    const candidate = next && await reviewReserve.findQuestion(manager, next.questionId, userId);
+    return { ...progress, reviewAttemptId: null,
+      nextQuestion: candidate ? publicQuestion(candidate.question, candidate.choices) : null };
+  });
+}
+
+async function startSelectedReview(userId, questionId, reviewType) {
+  const reserve = reviewType === 'RESERVE';
+  const outcome = await AppDataSource.transaction(async manager => {
+    await lockKey(manager, `review-attempt:${userId}`);
+    const original = await reviewItems.requireWrongOriginal(manager, userId, questionId, !reserve);
+    const attempts = await selectedActiveAttempts(manager, userId, original, reviewType);
+    if (!reviewQuestionAllowed(original)) {
+      if (attempts.length) {
+        await repo(manager, ReviewAttempt).update(attempts.map(attempt => attempt.reviewAttemptId), { status: 'ABANDONED' });
+      }
+      return { error: reviewItems.originalNotFound() };
+    }
+    const existing = await resumeReviewAttempt(manager, attempts, reserve ? original.questionCode : null);
+    if (existing) return existing;
+
+    async function create(manager) {
+      let pool;
+      if (reserve) {
+        const { progress, next } = await reserveOverview(manager, userId, original);
+        if (!next) {
+          const error = AppError.conflict('시작할 수 있는 예비 문항이 없습니다.');
+          error.details = progress;
+          throw error;
+        }
+        pool = await reviewReserve.findQuestion(manager, next.questionId, userId);
+      } else {
+        const choices = await repo(manager, QuestionChoice).find({ where: { questionId }, order: { baseOrder: 'ASC' } });
+        const item = await reviewItems.findLocked(manager, userId, original.questionCode);
+        pool = { item, question: original, choices };
+      }
+      if (!pool || !hasAnswerKey(pool.choices.length, pool.choices.filter(choice => choice.isCorrect).length)) {
+        throw AppError.unavailable('복습 문항 선택지 구성이 올바르지 않습니다.');
+      }
+      return saveReviewAttempt(manager, { userId, reviewType, entryPoint: 'REVIEW_NOTE',
+        conceptCode: original.concept?.conceptCode ?? null, pools: [pool] });
+    }
+    if (!attempts.length) return create(manager);
+    try {
+      return await manager.transaction(create);
+    } catch (error) {
+      return { error };
+    }
+  });
+  if (outcome.error) throw outcome.error;
+  return outcome;
 }
 
 async function answerReview(userId, reviewAttemptId, input) {
@@ -262,8 +376,13 @@ async function answerReview(userId, reviewAttemptId, input) {
     const { submissionId, questionId, choiceId } = input;
     const submission = await repo(manager, ReviewSubmission).findOne({ where: { reviewAttemptId: attempt.reviewAttemptId, submissionId, questionId }, lock: { mode: 'pessimistic_write' } });
     if (!submission) throw AppError.conflict('현재 복습 응시의 문항이 아닙니다.');
-    const question = await repo(manager, Question).findOneBy({ questionId: submission.questionId });
-    if (question?.status !== 'PUBLISHED') throw AppError.notFound('공개 복습 문항을 찾을 수 없습니다.');
+    const reserve = attempt.reviewType === 'RESERVE';
+    const question = await repo(manager, Question).findOne({
+      where: { questionId: submission.questionId },
+      ...(reserve ? { relations: { concept: { topic: true } } } : {}),
+    });
+    const allowed = reserve ? await reviewReserve.canUseReserve(manager, userId, question) : reviewQuestionAllowed(question);
+    if (!allowed) throw AppError.notFound('공개 복습 문항을 찾을 수 없습니다.');
     if (submission.submittedAt && submission.choiceId !== choiceId) throw AppError.conflict('이미 제출한 문항입니다.');
     if (!submission.displayedChoiceOrder.includes(choiceId)) {
       throw AppError.validation('해당 복습 슬롯의 선택지가 아닙니다.');
@@ -272,8 +391,9 @@ async function answerReview(userId, reviewAttemptId, input) {
       return { ...(await reviewAttemptResponse(manager, attempt)), result: { isCorrect: Boolean(submission.isCorrect), explanation: question?.explanation || null, duplicate: true } };
     }
     if (attempt.status !== 'IN_PROGRESS') throw AppError.conflict('종료된 복습 응시에는 제출할 수 없습니다.');
-    const history = await reviewItems.submissionHistory(manager, userId, [questionId]);
-    if (!history.has(questionId)) throw AppError.notFound('복습 자격이 있는 문항을 찾을 수 없습니다.');
+    if (!reserve && !(await reviewItems.submissionHistory(manager, userId, [questionId])).has(questionId)) {
+      throw AppError.notFound('복습 자격이 있는 문항을 찾을 수 없습니다.');
+    }
     const choice = await repo(manager, QuestionChoice).findOneBy({ questionId: submission.questionId, choiceId });
     if (!choice) throw AppError.validation('해당 문항의 선택지가 아닙니다.');
     submission.choiceId = choice.choiceId; submission.isCorrect = Boolean(choice.isCorrect); submission.submittedAt = new Date();
@@ -281,10 +401,12 @@ async function answerReview(userId, reviewAttemptId, input) {
     attempt.submittedCount += 1; if (choice.isCorrect) attempt.correctCount += 1;
     if (attempt.submittedCount >= attempt.questionCount) { attempt.status = 'COMPLETED'; attempt.completedAt = new Date(); }
     await repo(manager, ReviewAttempt).save(attempt);
-    const item = await reviewItems.findLocked(manager, userId, question.questionCode);
-    if (item?.reviewItemId === submission.reviewItemId) {
-      reviewItems.recordAnswer(item, submission.isCorrect);
-      await repo(manager, ReviewItem).save(item);
+    if (submission.reviewItemId) {
+      const item = await reviewItems.findLocked(manager, userId, question.questionCode);
+      if (item?.reviewItemId === submission.reviewItemId) {
+        reviewItems.recordAnswer(item, submission.isCorrect);
+        await repo(manager, ReviewItem).save(item);
+      }
     }
     if (attempt.status === 'COMPLETED' && attempt.missionId) {
       await repo(manager, ReviewMission).update(
@@ -309,7 +431,7 @@ const sendReviewStart = asyncHandler(async (req, res) => {
 async function upsertBookmark(userId, questionId, bookmarked) {
   return AppDataSource.transaction(async manager => {
     const question = await repo(manager, Question).findOne({ where: { questionId: id(questionId, 'questionId') }, relations: { concept: true } });
-    if (!question || (bookmarked && question.status !== 'PUBLISHED')) throw AppError.notFound('문항을 찾을 수 없습니다.');
+    if (!question || (bookmarked && !reviewQuestionAllowed(question))) throw AppError.notFound('문항을 찾을 수 없습니다.');
     const conceptCode = question.concept?.conceptCode;
     if (!conceptCode) throw AppError.unavailable('문항의 개념 정보가 없습니다.');
     let item = await reviewItems.findLocked(manager, userId, question.questionCode);
@@ -393,7 +515,7 @@ function routes() {
   // Review list, mission and answer APIs.
   router.get('/reviews/items', auth, validate(requestDto.reviewItems), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
     const paging = page(req.query); let rows = await repo(manager, ReviewItem).find({
-      where: { userId: req.user.sub, latestQuestion: { status: 'PUBLISHED' } },
+      where: { userId: req.user.sub, latestQuestion: { status: 'PUBLISHED', isReviewReserve: false } },
       relations: { latestQuestion: { concept: true } }, order: { firstRegisteredAt: 'DESC' },
     });
     if (req.query.source === 'BOOKMARK') rows = rows.filter(row => row.isBookmarked); if (req.query.source === 'WRONG') rows = rows.filter(row => row.wrongCount > 0);
@@ -401,7 +523,13 @@ function routes() {
     if (req.query.topicId) rows = rows.filter(row => row.latestQuestion?.concept?.topicId === req.query.topicId);
     const history = await reviewItems.submissionHistory(manager, req.user.sub, rows.map(row => row.latestQuestionId));
     rows = rows.filter(row => history.has(row.latestQuestionId));
-    const total = rows.length; return { items: await Promise.all(rows.slice(paging.skip, paging.skip + paging.size).map(row => reviewItemResponse(manager, row))), page: paging.page, size: paging.size, total };
+    const total = rows.length;
+    const pageRows = rows.slice(paging.skip, paging.skip + paging.size);
+    const originals = await reviewItems.wrongOriginals(manager, req.user.sub, {
+      questionCodes: pageRows.filter(row => row.wrongCount > 0).map(row => row.questionCode),
+    });
+    const items = await Promise.all(pageRows.map(row => reviewItemResponse(manager, row, originals.get(row.questionCode) ?? null)));
+    return { items, page: paging.page, size: paging.size, total };
   }))));
   router.get('/reviews/due', auth, validate(requestDto.due), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
     const date = req.query.date;
@@ -421,6 +549,16 @@ function routes() {
     const row = await repo(manager, ReviewMission).findOneBy({ missionId: req.params.missionId, userId: req.user.sub }); if (!row) throw AppError.notFound('복습 임무를 찾을 수 없습니다.'); return publicMission(row);
   }))));
   router.post('/reviews/attempts', auth, validate(requestDto.empty), sendReviewStart);
+  router.post('/reviews/items/:questionId/attempts', auth, validate(requestDto.question), asyncHandler(async (req, res) => {
+    const { attempt, resumed } = await startSelectedReview(req.user.sub, req.params.questionId, 'SINGLE');
+    return data(res, attempt, resumed ? 200 : 201);
+  }));
+  router.get('/reviews/items/:questionId/reserve', auth, validate(requestDto.question), asyncHandler(async (req, res) =>
+    data(res, await selectedReviewOverview(req.user.sub, req.params.questionId))));
+  router.post('/reviews/items/:questionId/reserve/attempts', auth, validate(requestDto.question), asyncHandler(async (req, res) => {
+    const { attempt, resumed } = await startSelectedReview(req.user.sub, req.params.questionId, 'RESERVE');
+    return data(res, attempt, resumed ? 200 : 201);
+  }));
   router.post('/reviews/missions/:missionId/attempts', auth, validate(requestDto.mission), sendReviewStart);
   router.get('/review-attempts/:reviewAttemptId', auth, validate(requestDto.reviewAttempt), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
     const attempt = await repo(manager, ReviewAttempt).findOneBy({ reviewAttemptId: req.params.reviewAttemptId, userId: req.user.sub }); if (!attempt) throw AppError.notFound('복습 응시를 찾을 수 없습니다.'); return reviewAttemptResponse(manager, attempt);
