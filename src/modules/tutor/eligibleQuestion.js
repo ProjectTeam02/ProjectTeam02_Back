@@ -16,6 +16,7 @@ async function assertEligibleTutorQuestion(manager, questionId) {
   });
 
   if (!question ||
+      question.isReviewReserve ||
       question.concept?.status !== 'PUBLISHED' ||
       question.concept?.topic?.status !== 'PUBLISHED') {
     throw notFound();

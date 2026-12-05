@@ -23,7 +23,7 @@ async function poolFailure(manager, stageId) {
   // Fixed slots, not a draw from a larger bank. A fourth mapping is also invalid.
   const slots = mappings.map(({ question, questionOrder }) => ({
     order: questionOrder,
-    status: question?.concept?.status === 'PUBLISHED' && question.concept.topic?.status === 'PUBLISHED'
+    status: !question?.isReviewReserve && question?.concept?.status === 'PUBLISHED' && question.concept.topic?.status === 'PUBLISHED'
       ? question.status : null,
   }));
   if (slots.length > normalRules.questions) return failures.extraSlots;

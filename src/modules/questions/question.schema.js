@@ -29,6 +29,9 @@ function generatedDraft({ body }) {
   if (typeof body.conceptId !== 'string' || !UUID.test(body.conceptId)) {
     throw AppError.validation('유효한 conceptId(UUID)가 필요합니다.');
   }
+  if (body.isReviewReserve !== undefined && typeof body.isReviewReserve !== 'boolean') {
+    throw AppError.validation('isReviewReserve: boolean 값이 필요합니다.');
+  }
   if (!Array.isArray(body.choices) || body.choices.length !== 4) {
     throw AppError.validation('객관식 선택지는 정확히 4개여야 합니다.');
   }
@@ -71,6 +74,7 @@ function generatedDraft({ body }) {
   }
   return { body: {
     conceptId: body.conceptId,
+    ...(body.isReviewReserve === undefined ? {} : { isReviewReserve: body.isReviewReserve }),
     questionText: requiredText(body.questionText, 'questionText', 5000),
     explanation: requiredText(body.explanation, 'explanation', 5000),
     keyPoint: optionalText(body.keyPoint, 'keyPoint', 255),

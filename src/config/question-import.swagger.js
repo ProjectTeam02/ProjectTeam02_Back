@@ -6,6 +6,7 @@ module.exports = {
       required: ['conceptId', 'questionText', 'explanation', 'sourceDocumentIds', 'choices'],
       properties: {
         conceptId: { type: 'string', format: 'uuid' },
+        isReviewReserve: { type: 'boolean', default: false, description: 'true이면 복습 전용 예비 문항. 초안 적재 후 별도 승인 필요' },
         questionText: { type: 'string', example: '기회비용의 의미는 무엇인가요?' },
         explanation: { type: 'string', example: '포기한 대안 중 가장 가치가 큰 것을 말합니다.' },
         keyPoint: { type: 'string', nullable: true, maxLength: 255 },

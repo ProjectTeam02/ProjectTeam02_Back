@@ -66,7 +66,7 @@ function parseApproval(raw) {
 }
 
 const QUESTION_SQL = `
-  SELECT q.question_id, q.question_code, q.version, q.status::text AS status, q.concept_id,
+  SELECT q.question_id, q.question_code, q.version, q.status::text AS status, q.concept_id, q.is_review_reserve,
          c.status::text AS concept_status,
          EXISTS (SELECT 1 FROM content.stage_concepts sc WHERE sc.stage_id = $2 AND sc.concept_id = q.concept_id) AS concept_on_stage,
          (SELECT count(*)::int FROM content.question_choices x WHERE x.question_id = q.question_id) AS choices,
@@ -106,6 +106,7 @@ async function planStage(manager, entry) {
     const slotAt = `${where} 슬롯 ${order}`;
     if (!question) { errors.push(`${slotAt}: 문항 ${questionCode}를 찾을 수 없습니다.`); continue; }
     if (BLOCKED_STATUSES.has(question.status)) { errors.push(`${slotAt}: 문항 ${questionCode} v${question.version}는 ${question.status} 상태라 공개할 수 없습니다.`); continue; }
+    if (question.is_review_reserve) { errors.push(`${slotAt}: 복습 전용 문항은 Stage에 배정할 수 없습니다.`); continue; }
     if (!question.concept_on_stage) errors.push(`${slotAt}: 문항 ${questionCode}의 개념이 이 Stage에 연결된 개념이 아닙니다.`);
     if (question.choices !== 4 || question.correct !== 1) errors.push(`${slotAt}: 문항 ${questionCode}는 선택지 ${question.choices}개·정답 ${question.correct}개입니다 (4개·1개 필요).`);
     if (question.concept_status !== 'PUBLISHED') warnings.push(`${slotAt}: 문항 ${questionCode}의 개념 상태가 ${question.concept_status}입니다.`);

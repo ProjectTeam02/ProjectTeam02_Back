@@ -67,6 +67,15 @@ const reviewResponse = (description, data) => ({
 const reviewId = { type: 'string', format: 'uuid' };
 const reviewTimestamp = { type: 'string', format: 'date-time' };
 const reviewCount = { type: 'integer', minimum: 0 };
+const reserveProgressProperties = {
+  conceptId: reviewId,
+  preparedCount: reviewCount,
+  completedCount: reviewCount,
+  progressPercent: { ...reviewCount, maximum: 100 },
+  isComplete: { type: 'boolean' },
+  state: { type: 'string', enum: ['EMPTY', 'AVAILABLE', 'EXHAUSTED', 'UNAVAILABLE'] },
+};
+const originalNotFound = { ...error, description: '본인의 확정 오답으로 제출한 공개 원문을 찾을 수 없음' };
 const reviewStartResponses = {
   200: reviewResponse('진행 중 응시 재개. 저장한 문항·보기 순서와 기존 답안 유지', reviewRef('ReviewAttempt')),
   201: reviewResponse('새 복습 응시 생성. 공개 철회 또는 저장된 보기 불일치로 기존 응시를 종료한 경우 새 reviewAttemptId와 슬롯을 반환', reviewRef('ReviewAttempt')),
@@ -112,7 +121,7 @@ module.exports = {
       reviewAttemptId: reviewId,
       missionId: { ...reviewId, nullable: true },
       status: { type: 'string', enum: ['IN_PROGRESS', 'COMPLETED', 'ABANDONED'] },
-      reviewType: { type: 'string', enum: ['AUTO', 'RECOMMENDED', 'SINGLE'] },
+      reviewType: { type: 'string', enum: ['AUTO', 'RECOMMENDED', 'SINGLE', 'RESERVE'] },
       entryPoint: { type: 'string', enum: ['HOME', 'REVIEW_NOTE', 'RESULT', 'CALENDAR'] },
       conceptCode: { type: 'string', nullable: true },
       questionCount: reviewCount,
@@ -121,6 +130,19 @@ module.exports = {
       startedAt: reviewTimestamp,
       completedAt: { ...reviewTimestamp, nullable: true },
       answers: { type: 'array', items: reviewRef('ReviewAttemptSlot'), description: 'sequenceNo 오름차순' },
+    }),
+    ReviewReserveProgress: reviewObject(reserveProgressProperties),
+    ReviewReserveOverview: reviewObject({
+      ...reserveProgressProperties,
+      reviewAttemptId: { ...reviewId, nullable: true },
+      nextQuestion: { type: 'object', nullable: true, allOf: [reviewRef('ReviewAttemptQuestion')] },
+    }),
+    ReviewNoteItem: reviewObject({
+      reviewItemId: reviewId, questionId: reviewId, questionCode: { type: 'string' },
+      originalQuestionId: { ...reviewId, nullable: true, description: '공개된 실제 오답 버전 ID. 선택 시작 및 예비 조회에 사용' },
+      conceptCode: { type: 'string' }, sourceStageId: { ...reviewId, nullable: true },
+      firstReason: { type: 'string', enum: ['WRONG', 'BOOKMARK'] },
+      wrongCount: reviewCount, isBookmarked: { type: 'boolean' }, question: reviewRef('ReviewAttemptQuestion'),
     }),
     ReviewAttemptSlot: reviewObject({
       submissionId: { ...reviewId, description: '서버 발급. 답안 제출 시 이 값을 재사용' },
@@ -189,8 +211,33 @@ module.exports = {
       description: 'date 기본값은 서울의 오늘입니다. 미래 날짜까지 조회할 수 있으며 AVAILABLE 상태 전이는 서울의 오늘을 넘지 않습니다.',
     } },
     '/api/v1/reviews/items': { get: {
-      ...secure('복습 문항 목록', [query('source', { type: 'string', enum: ['BOOKMARK', 'WRONG'] }), query('conceptId', { type: 'string', format: 'uuid' }), query('topicId', { type: 'string', format: 'uuid' }), query('page', { type: 'integer', minimum: 1 }), query('size', { type: 'integer', minimum: 1, maximum: 100 }), query('limit', { type: 'integer', minimum: 1, maximum: 100 })]),
-      description: '본인이 실제 답안을 제출한 PUBLISHED 문항의 오답 및 북마크를 조회합니다. 답안이 없는 기존 항목은 표시하지 않으며 저장된 기록은 유지합니다.',
+      ...secure('복습 문항 목록', [query('source', { type: 'string', enum: ['BOOKMARK', 'WRONG'] }), query('conceptId', { type: 'string', format: 'uuid' }), query('topicId', { type: 'string', format: 'uuid' }), query('page', { type: 'integer', minimum: 1 }), query('size', { type: 'integer', minimum: 1, maximum: 100 }), query('limit', { type: 'integer', minimum: 1, maximum: 100 })], undefined, {
+        200: reviewResponse('복습 목록과 선택 가능한 실제 오답 버전', reviewObject({
+          items: { type: 'array', items: reviewRef('ReviewNoteItem') }, page: reviewCount, size: reviewCount, total: reviewCount,
+        })),
+      }),
+      description: '본인이 실제 답안을 제출한 PUBLISHED 문항의 오답 및 북마크를 조회합니다. originalQuestionId는 같은 문항 코드의 실제 오답 버전이며 복습 시작에 사용합니다.',
+    } },
+    '/api/v1/reviews/items/{questionId}/attempts': { post: {
+      ...only(secure('선택한 오답 원문 복습 시작', [uuid('questionId')], undefined, {
+        ...reviewStartResponses, 404: originalNotFound,
+      }), [200, 201, 401, 404, 422, 503]),
+      description: '목록의 originalQuestionId를 사용합니다. 해당 문항 버전에 본인의 확정 오답 제출이 있어야 합니다. 본문과 쿼리는 생략합니다.',
+    } },
+    '/api/v1/reviews/items/{questionId}/reserve': { get: {
+      ...only(secure('동일 개념 예비 문항과 진행률 조회', [uuid('questionId')], undefined, {
+        200: reviewResponse('예비 문항 진행률 및 공개 보기 미리보기', reviewRef('ReviewReserveOverview')), 404: originalNotFound,
+      }), [200, 401, 404, 422, 503]),
+      description: 'questionId는 본인의 오답 원문입니다. EMPTY는 준비 문항 없음, EXHAUSTED는 현재 풀 전부 제출 완료, UNAVAILABLE은 승인·철회 기록이 있으나 현재 풀 수 없는 상태입니다. 진행 중 응시가 있으면 reviewAttemptId를 반환합니다.',
+    } },
+    '/api/v1/reviews/items/{questionId}/reserve/attempts': { post: {
+      ...only(secure('동일 개념 예비 문항 응시 시작', [uuid('questionId')], undefined, {
+        ...reviewStartResponses, 404: originalNotFound,
+        409: { description: '예비 문항 없음·소진 또는 제공 불가', content: { 'application/json': { schema: { allOf: [
+          { $ref: '#/components/schemas/Error' }, { type: 'object', properties: { details: reviewRef('ReviewReserveProgress') } },
+        ] } } } },
+      }), [200, 201, 401, 404, 409, 422, 503]),
+      description: '진행 중인 같은 개념의 응시를 재개하거나 서버가 선정한 승인 예비 문항 한 개로 시작합니다. questionId는 원문 ID이며 본문과 쿼리는 생략합니다.',
     } },
     '/api/v1/reviews/attempts': {
       post: {
