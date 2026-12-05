@@ -132,6 +132,15 @@ module.exports = {
       answers: { type: 'array', items: reviewRef('ReviewAttemptSlot'), description: 'sequenceNo 오름차순' },
     }),
     ReviewReserveProgress: reviewObject(reserveProgressProperties),
+    LearnerGenerationJob: reviewObject({
+      requestId: reviewId, conceptId: reviewId,
+      status: { type: 'string', enum: ['ACCEPTED', 'GENERATING', 'PENDING_REVIEW', 'READY', 'FAILED'] },
+      questionCount: reviewCount, failureCode: { type: 'string', nullable: true },
+      requestedAt: reviewTimestamp, generationCompletedAt: { ...reviewTimestamp, nullable: true },
+    }),
+    LearnerGenerationStatus: reviewObject({
+      job: { type: 'object', nullable: true, allOf: [reviewRef('LearnerGenerationJob')] },
+    }),
     ReviewReserveOverview: reviewObject({
       ...reserveProgressProperties,
       reviewAttemptId: { ...reviewId, nullable: true },
@@ -239,6 +248,28 @@ module.exports = {
       }), [200, 201, 401, 404, 409, 422, 503]),
       description: '진행 중인 같은 개념의 응시를 재개하거나 서버가 선정한 승인 예비 문항 한 개로 시작합니다. questionId는 원문 ID이며 본문과 쿼리는 생략합니다.',
     } },
+    '/api/v1/reviews/items/{questionId}/reserve/generation': {
+      get: {
+        ...only(secure('내 추가 문항 생성 상태 조회', [uuid('questionId')], undefined, {
+          200: reviewResponse('현재 작업 및 상태. 요청 이력이 없으면 job은 null', reviewRef('LearnerGenerationStatus')),
+          404: originalNotFound,
+        }), [200, 401, 404, 422, 503]),
+        description: '본인의 확정 오답 원문에 연결된 개념으로 조회합니다. 만료 작업을 실패로 정리하며 생성기는 호출하지 않습니다.',
+      },
+      post: {
+        ...only(secure('예비 문항 소진 후 추가 생성 요청', [uuid('questionId'), {
+          name: 'Idempotency-Key', in: 'header', required: true,
+          schema: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[!-~]+$' },
+        }], undefined, {
+          200: reviewResponse('본인의 기존 작업을 반환', reviewRef('LearnerGenerationStatus')),
+          202: reviewResponse('서버에 예약한 작업을 반환', reviewRef('LearnerGenerationStatus')),
+          404: originalNotFound,
+          409: { ...error, description: '예비 문항이 소진되지 않았거나 승인 근거·학습 목표가 없음' },
+          503: { ...error, description: '생성기 또는 정책 미설정, 또는 서버가 일시적으로 처리할 수 없음' },
+        }), [200, 202, 401, 404, 409, 422, 503]),
+        description: '명시적 요청만 처리합니다. 본문과 쿼리는 생략합니다. 생성 완료와 사람 검수 완료를 구분합니다.',
+      },
+    },
     '/api/v1/reviews/attempts': {
       post: {
         ...only(secure('복습 노트에서 바로 복습 시작', [], undefined, {

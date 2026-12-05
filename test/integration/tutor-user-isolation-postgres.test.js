@@ -72,8 +72,13 @@ test('Tutor HTTP user isolation with PostgreSQL and a loopback FastAPI mock', { 
     return { id: user.userId, token: issueAccessToken(user, session.sessionId) };
   };
   const [owner, other, empty] = await Promise.all(['A', 'B', 'empty'].map(makeUser));
+  const [{ topicNo }] = await db.query(`
+    SELECT candidate AS "topicNo" FROM generate_series(32000, 32699) AS candidate
+    WHERE NOT EXISTS (SELECT 1 FROM content.topics WHERE topic_no = candidate)
+    ORDER BY candidate LIMIT 1
+  `);
   const topic = await save(E.Topic, {
-    topicCode: `BE06-${suffix}`, topicNo: 32000 + parseInt(suffix, 16) % 700,
+    topicCode: `BE06-${suffix}`, topicNo,
     status: 'PUBLISHED', title: 'BE-06',
   });
   const conceptCode = `BE06-C-${suffix}`;
