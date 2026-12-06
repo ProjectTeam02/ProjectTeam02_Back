@@ -231,3 +231,37 @@ test('#179 verifiedContext는 플래그를 켰을 때만 보내고, 조회 실�
     assert.deepEqual(forbiddenKeys(sent), []);
   } finally { console.warn = warn; await ai.close(); }
 });
+
+test('개념별 적용은 UUID를 공개 코드로 확인하고 목록에 있는 개념만 승인 근거로 한정한다', async () => {
+  const ai = await fakeFastApi();
+  const document = { document_id: 'doc-1', version: 'v1', review_status: 'approved', license_review_status: 'APPROVED' };
+  const db = fakeDataSource({ concepts, approvedDocuments: [document] });
+  const query = db.manager.query;
+  const lookups = [];
+  db.manager.query = async (sql, parameters) => {
+    if (sql.includes('FROM content.concept_prerequisites')) return [];
+    if (sql.includes('FROM content.concepts')) {
+      lookups.push(parameters[0]);
+      return [{ concept_id: id(21), concept_code: 'C0703', version: 2, title: '개념',
+        source_document_ids: ['doc-1'], reviewed_by: id(9), reviewed_at: new Date() }];
+    }
+    return query(sql, parameters);
+  };
+  const service = tutorService(db, new FastApiClient({ baseUrl: ai.url, timeoutMs: 2000 }), {
+    personalizationEnabled: false, verifiedContextEnabled: false, verifiedContextConceptCodes: ['C0703'],
+  });
+  try {
+    await ask(service, '범위 내 개념', { context: { conceptId: id(21) } });
+    const verified = ai.received.at(-1).verifiedContext;
+    assert.equal(verified.verificationStatus, 'VERIFIED');
+    assert.deepEqual(verified.sourceDocumentIds, ['doc-1']);
+    assert.equal(verified.sources[0].documentVersion, 'v1');
+
+    await ask(service, '코드로 지정한 범위 내 개념');
+    assert.equal(ai.received.at(-1).verifiedContext.verificationStatus, 'VERIFIED');
+
+    await ask(service, '범위 밖 개념', { context: { conceptId: id(22) } });
+    assert.equal('verifiedContext' in ai.received.at(-1), false);
+    assert.deepEqual(lookups, [id(21), 'C0703']);
+  } finally { await ai.close(); }
+});
