@@ -88,6 +88,7 @@ module.exports = {
     ShopCostumeItem: costumeObject({
       itemId: costumeId, costumeCode: { type: 'string' }, name: { type: 'string' },
       description: costumeText, flavorText: costumeText, category: costumeCategory,
+      classCode: { ...classCodeField, nullable: true, description: '장착 시 적용할 직업' },
       priceCoin: { type: 'integer', minimum: 0, nullable: true }, imageKey: costumeText, thumbnailKey: costumeText,
       isOnSale: { type: 'boolean' }, owned: { type: 'boolean' }, equipped: { type: 'boolean' },
     }),
@@ -319,7 +320,7 @@ module.exports = {
     '/api/v1/users/me/reward-ledger': { get: secure('보상 원장', [query('page'), query('size')]) },
     '/api/v1/users/me/character/class': {
       put: { ...only(secure('직업 최초 선택 (호환 경로)', [], body({ classCode: classCodeField })), [200, 401, 404, 409, 422, 503]), deprecated: true, description: '공식 경로는 PATCH /api/v1/users/me/character-class이며 동작과 응답이 같습니다.' },
-      patch: { ...only(secure('직업 변경', [], body({ classCode: classCodeField })), [200, 401, 404, 409, 422, 503]), description: '직업을 처음 선택한 뒤에만 변경할 수 있습니다(아니면 409). 활성 직업만 선택할 수 있고(아니면 404), 같은 직업이면 변경 없이 현재 값을 반환합니다. 응답: userId, classId, classCode' },
+      patch: { ...only(secure('직업 변경', [], body({ classCode: classCodeField })), [200, 401, 404, 409, 422, 503]), description: '직업을 처음 선택한 뒤 활성 직업으로 변경할 수 있습니다. 선택한 직업의 기본 한벌옷은 지급과 동시에 장착됩니다. 같은 직업을 다시 선택할 때는 직업 변경 시각을 유지하며 해당 기본 한벌옷을 장착합니다. 응답 필드는 userId, classId, classCode입니다.' },
     },
     '/api/v1/users/me/notification-settings': {
       get: { ...only(secure('알림 설정 조회', [], undefined, { 200: notificationSettingsResponse }), [200, 401, 422, 503]),
@@ -338,11 +339,12 @@ module.exports = {
     '/api/v1/learning/progress/{stageId}': { put: secure('학습 진행 위치 저장', [uuid('stageId')], body({ contentPosition: { type: 'integer', minimum: 1 } })) },
     '/api/v1/learning/history/{historyId}': { get: { ...only(secure('학습 이력 상세 (호환 경로)', [uuid('historyId')], undefined, { 200: { description: '응시 요약과 실제 답안', content: { 'application/json': { schema: { $ref: '#/components/schemas/LearningHistoryDetailResponse' } } } } }), [200, 401, 404, 422, 503]), deprecated: true, description: '앱은 /api/v1/learning/history/LEARNING/{recordId}를 사용합니다. 응답은 같습니다.' } },
     '/api/v1/inventory': { get: { ...only(secure('인벤토리 조회', [], undefined, { 200: costumeSuccess('인벤토리', costumeObject({
-      items: { type: 'array', items: costumeItemRef }, equipped: { type: 'array', maxItems: 1, items: equippedCostumeRef },
-    })) }), [200, 401, 422, 503]), description: '직업과 관계없이 보유 상품과 현재 장착 상태를 동일 시점의 데이터로 반환합니다.' } },
+      items: { type: 'array', items: { allOf: [costumeItemRef, costumeObject({ acquireType: { type: 'string', enum: ['DEFAULT', 'PURCHASE'] } })] } },
+      equipped: { type: 'array', maxItems: 1, items: equippedCostumeRef },
+    })) }), [200, 401, 422, 503]), description: '보유 의상의 획득 방식과 현재 장착 상태를 동일 시점의 데이터로 반환합니다.' } },
     '/api/v1/inventory/{itemId}/equip': { put: { ...only(secure('한벌옷 장착', [uuid('itemId')], undefined, {
       200: costumeSuccess('장착된 코스튬', equippedCostumeRef),
-    }), [200, 401, 403, 404, 422, 503]), description: '선택한 보유 상품을 장착하고 이전 장착을 자동으로 해제합니다.' } },
+    }), [200, 401, 403, 404, 409, 422, 503]), description: '보유 코스튬과 연결된 직업을 함께 적용합니다. 직업 기본 모습은 직업 변경 경로에서 선택합니다.' } },
     '/api/v1/shop/costumes': { get: { ...only(secure('공용 코스튬 상점', [
       { ...query('category', { type: 'string', enum: ['OUTFIT', 'TOP', 'BOTTOM'] }), deprecated: true, description: '호환용. 생략하거나 세 값 중 하나를 보내면 같은 공용 목록을 반환합니다.' },
       query('page', { type: 'integer', minimum: 1, default: 1 }), query('size', { type: 'integer', minimum: 1, maximum: 100, default: 20 }),

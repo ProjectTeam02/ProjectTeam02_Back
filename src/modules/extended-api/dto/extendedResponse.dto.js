@@ -79,6 +79,7 @@ function costume(row, owned = false, equipped = false) {
     description: row.description,
     flavorText: row.flavorText,
     category: row.category,
+    classCode: row.classCode ?? null,
     priceCoin: row.priceCoin,
     imageKey: row.imageKey,
     thumbnailKey: row.thumbnailKey,
