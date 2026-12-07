@@ -51,9 +51,23 @@ log "START backend=$BACKEND_TAG ai=$AI_TAG prev=${PREV_BACKEND_TAG:-none}/${PREV
 
 # 1) 후보 환경을 별도로 준비한다. 활성 환경은 검증과 이미지 pull 후에만 교체한다.
 ENV_WORK=$(mktemp -d "$BASE/.deploy-env.XXXXXX")
-ENV_FILES=(backend.env migrate.env ai.env)
+ENV_FILES=(backend.env migrate.env ai.env review-generator.env review-sources.json)
 env_pending=0
 compose_attempted=0
+
+env_value() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1 || true; }
+PREV_REVIEW_TAG=$(env_value "$BASE/env/backend.env" REVIEW_GENERATOR_TAG)
+
+review_profile() {
+  REVIEW_GENERATOR_TAG=$1
+  export REVIEW_GENERATOR_TAG
+  COMPOSE=(docker compose -f "$COMPOSE_FILE")
+  if [ -n "$REVIEW_GENERATOR_TAG" ]; then COMPOSE+=(--profile review-generator); fi
+}
+
+remove_review_generator() {
+  docker compose -f "$COMPOSE_FILE" --profile review-generator rm --stop --force review-generator
+}
 
 restore_env() {
   local file
@@ -91,6 +105,10 @@ finish_deploy() {
       exit 1
     fi
     if [ "$compose_attempted" -eq 1 ] && [ -n "$PREV_BACKEND_TAG" ] && [ -n "$PREV_AI_TAG" ]; then
+      if [ -n "$REVIEW_GENERATOR_TAG" ] && [ -z "$PREV_REVIEW_TAG" ]; then
+        remove_review_generator || log "ROLLBACK REVIEW GENERATOR CLEANUP FAILED"
+      fi
+      review_profile "$PREV_REVIEW_TAG"
       # A running but unhealthy container can be reused when its tag and config are unchanged.
       if BACKEND_TAG=$PREV_BACKEND_TAG AI_TAG=$PREV_AI_TAG \
         "${COMPOSE[@]}" up -d --remove-orphans --force-recreate --wait --wait-timeout 180; then
@@ -161,6 +179,34 @@ check_ai_env() {
 }
 check_ai_env || exit 1
 
+# 생성기 활성화는 태그로 명시합니다. 승인 스냅샷은 확정한 S3 키에서 가져와
+# 다른 환경 파일과 함께 검증·교체·복구합니다.
+stage_review_generator() {
+  local backend="$ENV_WORK/candidate/backend.env" generator="$ENV_WORK/candidate/review-generator.env"
+  local origin key manifest_key
+  origin=$(env_value "$backend" REVIEW_GENERATOR_URL)
+  key=$(env_value "$backend" REVIEW_GENERATOR_API_KEY)
+  if [ -z "$REVIEW_GENERATOR_TAG" ]; then
+    [ -z "$origin" ] && [ -z "$key" ] || { log "FAIL 생성기 URL·키에 대응하는 배포 태그가 필요해요"; return 1; }
+    return 0
+  fi
+  [[ "$REVIEW_GENERATOR_TAG" =~ ^[0-9a-f]{12}$ ]] && [ "$origin" = 'http://review-generator:8000' ] && [ -n "$key" ] \
+    || { log "FAIL 생성기 태그·내부 URL·키를 확인해 주세요"; return 1; }
+  load_env /leren/prod/review-generator/ "$generator"
+  [ "$key" = "$(env_value "$generator" LEREN_INTERNAL_API_KEY)" ] \
+    || { log "FAIL 백엔드와 생성기의 내부 키가 달라요"; return 1; }
+  manifest_key=$(env_value "$generator" REVIEW_SOURCE_MANIFEST_KEY)
+  [[ "$manifest_key" =~ ^deploy/review-generator/approved/[A-Za-z0-9._-]+\.json$ ]] \
+    || { log "FAIL 승인 목록의 S3 키가 올바르지 않아요"; return 1; }
+  aws s3 cp "s3://$OPS_BUCKET/$manifest_key" "$ENV_WORK/candidate/review-sources.json" \
+    --region "$REGION" --only-show-errors
+  [ -s "$ENV_WORK/candidate/review-sources.json" ]
+  # 읽기 전용으로 마운트하며 컨테이너의 비루트 사용자가 읽을 수 있게 합니다.
+  chmod 644 "$ENV_WORK/candidate/review-sources.json"
+}
+review_profile "$(env_value "$ENV_WORK/candidate/backend.env" REVIEW_GENERATOR_TAG)"
+stage_review_generator
+
 # 2) RDS 인증서 (없을 때만 내려받기)
 if [ ! -s "$RDS_CA" ]; then
   curl -fsSL "$RDS_CA_URL" -o "$RDS_CA.tmp" && mv "$RDS_CA.tmp" "$RDS_CA"
@@ -172,8 +218,9 @@ chmod 644 "$RDS_CA"
 aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY" > /dev/null
 docker pull -q "$ECR_REGISTRY/leren-backend:$BACKEND_TAG"
 docker pull -q "$ECR_REGISTRY/leren-ai:$AI_TAG"
-
-COMPOSE=(docker compose -f "$COMPOSE_FILE")
+if [ -n "$REVIEW_GENERATOR_TAG" ]; then
+  docker pull -q "$ECR_REGISTRY/leren-review-generator:$REVIEW_GENERATOR_TAG"
+fi
 
 for file in "${ENV_FILES[@]}"; do
   if [ -f "$BASE/env/$file" ]; then
@@ -182,7 +229,11 @@ for file in "${ENV_FILES[@]}"; do
 done
 env_pending=1
 for file in "${ENV_FILES[@]}"; do
-  mv -f "$ENV_WORK/candidate/$file" "$BASE/env/$file"
+  if [ -f "$ENV_WORK/candidate/$file" ]; then
+    mv -f "$ENV_WORK/candidate/$file" "$BASE/env/$file"
+  else
+    rm -f "$BASE/env/$file"
+  fi
 done
 
 # 4) DB 마이그레이션 (백엔드 버전이 바뀔 때만). 실패하면 여기서 멈추고 기존 컨테이너는 그대로
@@ -193,6 +244,9 @@ fi
 
 # 5) 컨테이너 교체 → 헬스체크 통과까지 대기. 실패하면 이전 버전으로 되돌림
 compose_attempted=1
+if [ -z "$REVIEW_GENERATOR_TAG" ] && [ -n "$PREV_REVIEW_TAG" ]; then
+  remove_review_generator
+fi
 if ! "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 180; then
   log "UNHEALTHY backend=$BACKEND_TAG ai=$AI_TAG"
   "${COMPOSE[@]}" ps || true
@@ -204,6 +258,9 @@ fi
 
 # 6) 기록
 printf 'BACKEND_TAG=%s\nAI_TAG=%s\n' "$BACKEND_TAG" "$AI_TAG" > "$ENV_WORK/state"
+if [ -n "$REVIEW_GENERATOR_TAG" ]; then
+  printf 'REVIEW_GENERATOR_TAG=%s\n' "$REVIEW_GENERATOR_TAG" >> "$ENV_WORK/state"
+fi
 chmod 644 "$ENV_WORK/state"
 mv -f "$ENV_WORK/state" "$STATE"
 env_pending=0

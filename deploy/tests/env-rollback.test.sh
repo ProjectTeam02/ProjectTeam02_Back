@@ -28,6 +28,10 @@ case "${0##*/}" in
     ;;
   aws)
     if [ "$1" = ecr ]; then echo fixture; exit 0; fi
+    if [ "$1" = s3 ] && [[ "$3" == s3://*/deploy/review-generator/approved/* ]]; then
+      echo '{"documents":[]}' > "$4"
+      exit 0
+    fi
     if [ "$1" = s3 ]; then echo "$*" >> "$BASEDIR/s3.log"; exit 0; fi
     while [ "$1" != --path ]; do shift; done
     case "$2" in
@@ -37,6 +41,17 @@ case "${0##*/}" in
           printf '%s%s\t%s\n' "$2" "$key" candidate
         done
         printf '%sKAKAO_OAUTH_STORE_MODE\tpostgres\n' "$2"
+        if [[ "$CASE" == review_* ]]; then
+          printf '%sREVIEW_GENERATOR_TAG\t0123456789ab\n' "$2"
+          printf '%sREVIEW_GENERATOR_URL\thttp://review-generator:8000\n' "$2"
+          printf '%sREVIEW_GENERATOR_API_KEY\tcandidate\n' "$2"
+        fi
+        ;;
+      */review-generator/)
+        value=candidate
+        if [ "$CASE" = review_bad_key ]; then value=wrong; fi
+        printf '%sLEREN_INTERNAL_API_KEY\t%s\n' "$2" "$value"
+        printf '%sREVIEW_SOURCE_MANIFEST_KEY\tdeploy/review-generator/approved/test.json\n' "$2"
         ;;
       */ai/)
         printf '%sENVIRONMENT\tproduction\n%sVECTOR_STORE_SCHEMA\tai\n' "$2" "$2"
@@ -51,10 +66,14 @@ case "${0##*/}" in
   docker)
     case "$1" in
       login) cat >/dev/null ;;
-      pull) [ "$CASE" != pull_failure ] ;;
+      pull)
+        if [[ "$*" == *'/leren-review-generator:'* ]]; then echo "$*" >> "$BASEDIR/review-pull"; fi
+        [ "$CASE" != pull_failure ]
+        ;;
       compose)
         case "$*" in
           *'version --short'*) echo 2.30.0 ;;
+          *'rm --stop --force review-generator'*) touch "$BASEDIR/review-removed" ;;
           *'run --rm migrate'*)
             echo migrate >> "$BASEDIR/events"
             [ "$CASE" != migration_failure ]
@@ -64,8 +83,13 @@ case "${0##*/}" in
               grep -qx 'PREVIOUS=migrate' "$BASEDIR/env/migrate.env" &&
               grep -qx 'PREVIOUS=ai' "$BASEDIR/env/ai.env"; then phase=previous; else phase=candidate; fi
             printf '%s %s %s\n' "$BACKEND_TAG" "$AI_TAG" "$phase" >> "$BASEDIR/events"
+            if [[ "$*" == *'--profile review-generator '*'up -d'* ]]; then
+              [ -s "$BASEDIR/env/review-sources.json" ]
+              [ "$REVIEW_GENERATOR_TAG" = '0123456789ab' ]
+              echo active > "$BASEDIR/review-profile"
+            fi
             case "$CASE" in
-              unhealthy|unhealthy_tags) [ "$phase" = previous ] ;;
+              unhealthy|unhealthy_tags|review_unhealthy) [ "$phase" = previous ] ;;
               unhealthy_ai_only)
                 [ "$phase" = previous ] && [[ " $* " == *' --force-recreate '* ]]
                 ;;
@@ -119,7 +143,7 @@ run_case() {
     grep -q 'RECORDED s3://leren-ops-955094290134/deploy/current backend=newbe ai=newai' "$BASEDIR/test.log"
   fi
   case "$CASE" in
-    invalid|pull_failure) [ ! -e "$BASEDIR/events" ] ;;
+    invalid|pull_failure|review_bad_key) [ ! -e "$BASEDIR/events" ] ;;
     migration_failure) [ "$(cat "$BASEDIR/events")" = migrate ] ;;
     unhealthy)
       printf 'oldbe oldai candidate\noldbe oldai previous\n' | diff -u - "$BASEDIR/events"
@@ -150,6 +174,15 @@ run_case() {
       printf 'migrate\nnewbe newai candidate\n' | diff -u - "$BASEDIR/events"
       grep -q 'READY phase=candidate (database and FastAPI connected)' "$BASEDIR/test.log"
       ;;
+    review_success)
+      grep -q 'REVIEW_GENERATOR_TAG=0123456789ab' "$BASEDIR/current.env"
+      grep -qx active "$BASEDIR/review-profile"
+      grep -q 'leren-review-generator:0123456789ab' "$BASEDIR/review-pull"
+      ;;
+    review_unhealthy)
+      [ -e "$BASEDIR/review-removed" ] && [ ! -e "$BASEDIR/env/review-sources.json" ]
+      grep -q 'ROLLBACK to backend=oldbe ai=oldai' "$BASEDIR/test.log"
+      ;;
   esac
   ! compgen -G "$BASEDIR/.deploy-env.*" > /dev/null
   echo "PASS $CASE"
@@ -164,3 +197,6 @@ run_case unhealthy_ai_only 1
 run_case candidate_readiness_failure 1
 run_case rollback_readiness_failure 1
 run_case success 0
+run_case review_success 0
+run_case review_bad_key 1
+run_case review_unhealthy 1
