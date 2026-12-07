@@ -22,8 +22,9 @@ test('OUTFIT migration preserves existing items, purchases and current equipment
     ssl: false, synchronize: false, migrationsRun: false };
   const previous = new DataSource({ ...options, migrations: priorMigrations });
   const upgraded = new DataSource({ ...options, migrations: [...priorMigrations, path.join(migrationsDir, migrationFile)] });
+  const current = new DataSource(options);
   t.after(async () => {
-    for (const source of [previous, upgraded]) if (source.isInitialized) await source.destroy();
+    for (const source of [previous, upgraded, current]) if (source.isInitialized) await source.destroy();
   });
 
   const userIds = [uuid(1), uuid(2), uuid(3), uuid(4)];
@@ -78,6 +79,13 @@ test('OUTFIT migration preserves existing items, purchases and current equipment
   assert.deepEqual(after.equipment, [before.equipment[1], before.equipment[2], before.equipment[4]].map(asOutfit));
   assert.deepEqual(await upgraded.query('SELECT * FROM character.legacy_equipped_costumes ORDER BY user_id, item_id'),
     [before.equipment[0], before.equipment[3]]);
+  await assert.rejects(() => upgraded.undoLastMigration(), /Cannot reconstruct legacy costume categories/);
+  assert.deepEqual(await snapshot(upgraded), after);
+
+  // 이관 직후 데이터는 위에서 검증하고, 현재 API는 현재 엔티티 버전까지 마이그레이션한 뒤 호출합니다.
+  await upgraded.destroy();
+  await current.initialize();
+  await current.runMigrations();
 
   const E = require('@leren/database');
   const appDb = E.AppDataSource;
@@ -112,6 +120,4 @@ test('OUTFIT migration preserves existing items, purchases and current equipment
   assert.deepEqual(inventory.equipped, [{ itemId: armor, category: 'OUTFIT' }]);
   assert.deepEqual(await request('/shop/purchases', { method: 'POST', status: 201, body: { itemId: robe, requestId } }),
     { purchaseId, itemId: robe, coinBalance: 70, duplicate: true });
-  await assert.rejects(() => upgraded.undoLastMigration(), /Cannot reconstruct legacy costume categories/);
-  assert.deepEqual(await snapshot(upgraded), after);
 });

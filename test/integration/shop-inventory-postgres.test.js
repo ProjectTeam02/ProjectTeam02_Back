@@ -195,7 +195,7 @@ test('shop, wallet and inventory against isolated PostgreSQL', { skip: !config, 
     assert.equal(await wallet(rollbackUser), 90);
   });
 
-  await t.test('single outfit survives replay, class change and a new session without changing purchases', async () => {
+  await t.test('class change equips its default outfit across sessions and preserves purchases', async () => {
     assert.equal((await equip(other, robe)).status, 403);
     // isOnSale controls the shop; a non-sale item can still be owned and equipped.
     data(await equip(owner, offSale));
@@ -214,23 +214,40 @@ test('shop, wallet and inventory against isolated PostgreSQL', { skip: !config, 
     const walletBefore = await wallet(owner);
     const shopBefore = data(await request('/shop/costumes?size=100'));
     assert.equal((await request('/users/me/character/class', { method: 'PATCH', body: { classId: owner.userId } })).status, 422);
-    assert.equal(data(await request('/users/me/character/class', { method: 'PATCH', body: { classCode: 'MAGE' } })).classCode, 'MAGE');
+    const mageOutfit = await classDefault('MAGE');
+    const changeToMage = () => request('/users/me/character/class', { method: 'PATCH', body: { classCode: 'MAGE' } });
+    // 장착이 실패하면 직업 변경과 기본 한벌옷 지급도 함께 취소된다.
+    const subscriber = { listenTo: () => E.UserEquippedCostume, async afterInsert(event) {
+      if (event.entity.userId === owner.userId && event.entity.itemId === mageOutfit) {
+        await event.queryRunner.query('SELECT 1 / 0');
+      }
+    } };
+    db.subscribers.push(subscriber);
+    try { assert.equal((await changeToMage()).status, 503); }
+    finally { db.subscribers.splice(db.subscribers.indexOf(subscriber), 1); }
+    assert.equal(data(await request('/users/me')).characterClass.classCode, 'WARRIOR');
+    assert.deepEqual(await inventory(owner), current);
+
+    assert.equal(data(await changeToMage()).classCode, 'MAGE');
     const nextSession = await session(owner);
     const returning = { ...owner, token: issueAccessToken(owner, nextSession.sessionId) };
     const profile = data(await request('/users/me', { user: returning }));
     assert.equal(profile.characterClass.classCode, 'MAGE');
-    assert.deepEqual(profile.equippedCostumes.map(row => row.itemId), [armor.itemId]);
-    // 직업 변경: 바꾼 직업의 기본 한벌옷만 추가 지급되고, 장착·구매 기록은 그대로
-    const mageOutfit = await classDefault('MAGE');
+    assert.deepEqual(profile.equippedCostumes.map(row => row.itemId), [mageOutfit]);
     const afterChange = await inventory(returning);
-    assert.deepEqual(afterChange.equipped, current.equipped);
-    assert.deepEqual(afterChange.items.filter(item => item.itemId !== mageOutfit), current.items);
-    assert.deepEqual(afterChange.items.filter(item => item.itemId === mageOutfit).map(item => [item.owned, item.equipped]), [[true, false]]);
-    assert.deepEqual(data(await request('/shop/costumes?size=100', { user: returning })), shopBefore);
+    assert.deepEqual(afterChange.equipped, [{ category: 'OUTFIT', itemId: mageOutfit }]);
+    assert.deepEqual(afterChange.items.filter(item => item.itemId !== mageOutfit), current.items.map(item => ({ ...item, equipped: false })));
+    assert.deepEqual(afterChange.items.filter(item => item.itemId === mageOutfit).map(item => [item.owned, item.equipped]), [[true, true]]);
+    const shopAfter = data(await request('/shop/costumes?size=100', { user: returning }));
+    assert.deepEqual(shopAfter, { ...shopBefore, items: shopBefore.items.map(item => ({
+      ...item, owned: item.owned || item.itemId === mageOutfit, equipped: item.itemId === mageOutfit,
+    })) });
     const ownedAfter = await repo(E.UserCostume).find({ where: { userId: owner.userId }, order: { itemId: 'ASC' } });
     assert.deepEqual(ownedAfter.filter(row => row.itemId !== mageOutfit), ownedBefore);
     assert.deepEqual(ownedAfter.filter(row => row.itemId === mageOutfit).map(row => [row.acquireType, row.coinLedgerId]), [['DEFAULT', null]]);
-    assert.equal(data(await request('/users/me/character/class', { method: 'PATCH', body: { classCode: 'MAGE' } })).classCode, 'MAGE');
+    const firstChange = await equippedRows(owner);
+    assert.equal(data(await changeToMage()).classCode, 'MAGE');
+    assert.deepEqual(await equippedRows(owner), firstChange);
     assert.equal(await repo(E.UserCostume).countBy({ userId: owner.userId }), ownedAfter.length);
     assert.deepEqual(await repo(E.CoinLedger).find({ where: { userId: owner.userId }, order: { coinLedgerId: 'ASC' } }), ledgerBefore);
     assert.equal(await wallet(owner), walletBefore);
@@ -263,7 +280,7 @@ test('shop, wallet and inventory against isolated PostgreSQL', { skip: !config, 
     const rows = await equippedRows(buyer);
     assert.equal(rows.length, 1);
     assert.deepEqual((await inventory(buyer)).equipped, [equippedItem(rows[0])]);
-    assert.deepEqual((await equippedRows(owner)).map(row => row.itemId), [armor.itemId]);
+    assert.deepEqual((await equippedRows(owner)).map(row => row.itemId), [await classDefault('MAGE')]);
 
     const next = rows[0].itemId === robe.itemId ? armor : robe;
     const subscriber = { listenTo: () => E.UserEquippedCostume, async afterInsert(event) {
@@ -281,6 +298,7 @@ test('shop, wallet and inventory against isolated PostgreSQL', { skip: !config, 
   });
 
   await t.test('catalog list and detail agree with the current authenticated user’s outfit', async () => {
+    data(await equip(owner, armor));
     const list = data(await request('/shop/costumes?size=100'));
     for (const alias of ['OUTFIT', 'TOP', 'BOTTOM']) {
       assert.deepEqual(data(await request(`/shop/costumes?category=${alias}&size=100`)), list);
@@ -317,6 +335,45 @@ test('shop, wallet and inventory against isolated PostgreSQL', { skip: !config, 
     assert.deepEqual(snapshot.items.map(row => row.itemId), [offSale.itemId]);
     assert.deepEqual(snapshot.equipped, []);
     assert.deepEqual((await inventory(snapshotUser)).equipped, [equippedItem(snapshotItem)]);
+  });
+
+  await t.test('purchased costume equips its linked class and direct class selection restores the default', async () => {
+    const tracker = await learner('궁수 코스튬', 200);
+    const jade = await product('jade', 150, { classCode: 'ARCHER' });
+    data(await request('/users/me/character-class', { method: 'PATCH', user: tracker, body: { classCode: 'WARRIOR' } }));
+    const basic = { itemId: await classDefault('WARRIOR'), category: 'OUTFIT' };
+    assert.equal((await inventory(tracker)).items[0].acquireType, 'DEFAULT');
+    assert.equal((await equip(tracker, basic)).status, 409);
+
+    data(await buy(tracker, jade, 'jade'), 201);
+    const purchased = (await inventory(tracker)).items.find(item => item.itemId === jade.itemId);
+    assert.deepEqual([purchased.acquireType, purchased.classCode, purchased.equipped], ['PURCHASE', 'ARCHER', false]);
+    const profile = async () => data(await request('/users/me', { user: tracker }));
+    assert.equal((await profile()).characterClass.classCode, 'WARRIOR');
+
+    // 장착 저장이 실패해도 직업은 먼저 바뀐 상태로 남지 않습니다.
+    const subscriber = { listenTo: () => E.UserEquippedCostume, async afterInsert(event) {
+      if (event.entity.userId === tracker.userId && event.entity.itemId === jade.itemId) {
+        await event.queryRunner.query('SELECT 1 / 0');
+      }
+    } };
+    db.subscribers.push(subscriber);
+    try { assert.equal((await equip(tracker, jade)).status, 503); }
+    finally { db.subscribers.splice(db.subscribers.indexOf(subscriber), 1); }
+    assert.equal((await profile()).characterClass.classCode, 'WARRIOR');
+    assert.deepEqual((await inventory(tracker)).equipped, [basic]);
+
+    assert.deepEqual(data(await equip(tracker, jade)), equippedItem(jade));
+    const dressed = await profile();
+    assert.equal(dressed.characterClass.classCode, 'ARCHER');
+    assert.deepEqual(dressed.equippedCostumes.map(item => item.itemId), [jade.itemId]);
+    assert.equal(await wallet(tracker), 50);
+
+    data(await request('/users/me/character/class', { method: 'PATCH', user: tracker, body: { classCode: 'MAGE' } }));
+    const restored = await inventory(tracker);
+    assert.equal((await profile()).characterClass.classCode, 'MAGE');
+    assert.deepEqual(restored.equipped, [{ itemId: await classDefault('MAGE'), category: 'OUTFIT' }]);
+    assert.deepEqual(restored.items.filter(item => item.acquireType === 'PURCHASE').map(item => item.itemId), [jade.itemId]);
   });
 
   await t.test('catalog, purchase and equip routes retain their authenticated Swagger contract', async () => {
