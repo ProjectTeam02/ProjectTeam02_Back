@@ -19,7 +19,7 @@ async function assertKnownConcepts(manager, input) {
   if (context.stageId && !await manager.getRepository(Stage).existsBy({
     stageId: context.stageId, status: 'PUBLISHED', topic: { status: 'PUBLISHED' },
   })) throw AppError.validation('공개된 Stage가 아닙니다.', { stageId: context.stageId });
-  if (!codes.length && !conceptId) return;
+  if (!codes.length && !conceptId) return null;
 
   const repo = manager.getRepository(Concept);
   if (codes.length) {
@@ -36,7 +36,9 @@ async function assertKnownConcepts(manager, input) {
         conceptId, conceptCode: context.conceptCode, conceptCodeOfConceptId: concept.conceptCode,
       });
     }
+    return concept.conceptCode;
   }
+  return context.conceptCode || null;
 }
 
 module.exports = { assertKnownConcepts };

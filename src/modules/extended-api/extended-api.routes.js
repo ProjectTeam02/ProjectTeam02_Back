@@ -14,7 +14,7 @@ const {
   StageQuestion, Question, QuestionChoice, LearningAttempt, QuestionSubmission,
   UserStageProgress, UserGrowth, UserWallet, ExpLedger, CoinLedger,
   ReviewItem, ReviewMission, ReviewAttempt, ReviewSubmission, StudyPlan,
-  Costume, UserCostume, UserEquippedCostume,
+  Costume, CostumeAcquireType, CostumeCategory, UserCostume,
 } = require('@leren/database');
 const passwordReset = require('../auth/password-reset.service')(AppDataSource);
 const notificationSetting = require('../notifications/dto/notificationSetting.dto');
@@ -33,7 +33,7 @@ const reviewReserve = require('../reviews/reviewReserve.repository');
 const { seoulDatePlusDays } = require('../reviews/autoReview.repository');
 const costumeRequestDto = require('../costumes/dto/purchaseCostumeRequest.dto');
 const equipCostumeRequestDto = require('../costumes/dto/equipCostumeRequest.dto');
-const { findEquippedCostume } = require('../costumes/userCostume.repository');
+const { findEquippedCostume, equipCostume } = require('../costumes/userCostume.repository');
 const classChangeResponseDto = require('../characters/dto/classChangeResponse.dto');
 const jobRepository = require('../characters/job.repository');
 const quizSchema = require('../quizzes/quiz.schema');
@@ -589,7 +589,7 @@ function routes() {
     const owned = await repo(manager, UserCostume).find({ where: { userId }, relations: { costume: true } });
     const equipped = await findEquippedCostume(manager, userId);
     return {
-      items: owned.map(row => serializeCostume(row.costume, true, equipped?.itemId === row.itemId)),
+      items: owned.map(row => ({ ...serializeCostume(row.costume, true, equipped?.itemId === row.itemId), acquireType: row.acquireType })),
       equipped: equipped ? [{ category: equipped.category, itemId: equipped.itemId }] : [],
     };
   }))));
@@ -597,17 +597,23 @@ function routes() {
     const userId = req.user.sub;
     const itemId = req.params.itemId;
     // 기존 장착 행이 없어도 같은 사용자의 장착·구매 요청을 같은 사용자 행에서 직렬화한다.
-    const user = await repo(manager, User).findOne({ where: { userId }, lock: { mode: 'pessimistic_write' } });
+    const jobs = jobRepository(manager);
+    const user = await jobs.lockUser(userId);
     if (!user) throw AppError.notFound('사용자를 찾을 수 없습니다.');
     const owned = await repo(manager, UserCostume).findOne({ where: { userId, itemId }, relations: { costume: true } });
     if (!owned?.costume) throw AppError.forbidden('보유하지 않은 코스튬입니다.');
 
-    const { category } = owned.costume;
-    const equipment = repo(manager, UserEquippedCostume);
-    const current = await equipment.findOneBy({ userId, category });
-    if (current?.itemId !== itemId) {
-      await equipment.upsert({ userId, category, itemId, equippedAt: new Date() }, ['userId', 'category']);
+    if (owned.acquireType === CostumeAcquireType.Default && await repo(manager, CharacterClass).existsBy({ defaultItemId: itemId })) {
+      throw AppError.conflict('직업 기본 모습은 현재 직업에서 선택해 주세요.');
     }
+    const { category, classCode } = owned.costume;
+    if (classCode) {
+      const characterClass = await jobs.findActiveForSelection(classCode);
+      if (!characterClass) throw AppError.conflict('이 코스튬과 연결된 직업을 현재 선택할 수 없습니다.');
+      // 직업과 한벌옷을 같은 트랜잭션에서 저장합니다.
+      await updateSelectedClass(manager, userId, characterClass.classId);
+    }
+    await equipCostume(manager, userId, category, itemId);
     return { category, itemId };
   }))));
   router.get('/shop/costumes', auth, validate(requestDto.shopList), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction('REPEATABLE READ', async manager => {
@@ -666,22 +672,29 @@ function routes() {
   return router;
 }
 
-// 직업 변경: 활성 직업만, 직업을 처음 선택한 뒤에만 가능 (최초 선택은 온보딩 완료 처리가 있는 PATCH /users/me/character-class)
+// 직업 선택과 코스튬 장착은 최초 선택 이력과 실제 직업 변경 시각을 같은 방식으로 관리합니다.
+async function updateSelectedClass(manager, userId, classId) {
+  const character = await repo(manager, UserCharacter).findOne({ where: { userId }, lock: { mode: 'pessimistic_write' } });
+  if (!character) throw AppError.conflict('직업을 아직 선택하지 않았습니다. 직업 선택(PATCH /api/v1/users/me/character-class)을 먼저 진행하세요.');
+  if (character.classId !== classId) {
+    character.classId = classId;
+    character.classChangedAt = new Date();
+    await repo(manager, UserCharacter).save(character);
+  }
+}
+
+// 직접 직업을 고르면 해당 직업의 기본 모습으로 돌아갑니다.
 async function changeClass(userId, classCode) {
   return AppDataSource.transaction(async manager => {
-    const classRow = await repo(manager, CharacterClass).findOneBy({ classCode, isActive: true });
+    const jobs = jobRepository(manager);
+    // 옷장 장착이나 최초 직업 선택과 같은 사용자 행을 먼저 잠근다.
+    if (!await jobs.lockUser(userId)) throw AppError.notFound('사용자를 찾을 수 없습니다.');
+    const classRow = await jobs.findActiveForSelection(classCode);
     if (!classRow) throw AppError.notFound('선택할 수 있는 직업을 찾을 수 없습니다.');
-    const character = await repo(manager, UserCharacter).findOne({ where: { userId }, lock: { mode: 'pessimistic_write' } });
-    if (!character) throw AppError.conflict('직업을 아직 선택하지 않았습니다. 직업 선택(PATCH /api/v1/users/me/character-class)을 먼저 진행하세요.');
-    if (character.classId !== classRow.classId) {
-      character.classId = classRow.classId;
-      character.classChangedAt = new Date();
-      await repo(manager, UserCharacter).save(character);
-      // 바꾼 직업의 기본 한벌옷 지급. 장착 중인 옷은 그대로 두고, 장착이 비어 있을 때만 장착
-      const jobs = jobRepository(manager);
-      await jobs.grantDefaultCostume(userId, classRow.defaultItemId);
-      await jobs.equipIfEmpty(userId, classRow.defaultItemId);
-    }
+    await updateSelectedClass(manager, userId, classRow.classId);
+    // 같은 직업을 다시 선택한 경우에도 그 직업의 기본 한벌옷을 장착한다.
+    await jobs.grantDefaultCostume(userId, classRow.defaultItemId);
+    await equipCostume(manager, userId, CostumeCategory.Outfit, classRow.defaultItemId);
     return { userId, classId: classRow.classId, classCode: classRow.classCode };
   });
 }

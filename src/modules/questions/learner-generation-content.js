@@ -49,7 +49,8 @@ async function inputFor(manager, userId, original, questionCount) {
   }
   const choice = await wrongChoice(manager, userId, original.questionId);
   return {
-    concept: { conceptId: original.conceptId, conceptCode: original.concept.conceptCode, title: original.concept.title },
+    concept: { conceptId: original.conceptId, conceptCode: original.concept.conceptCode,
+      conceptVersion: original.concept.version, title: original.concept.title },
     learningObjectives, sources,
     original: { questionId: original.questionId, questionCode: original.questionCode, version: original.version,
       questionText: original.questionText, explanation: original.explanation, selectedWrongChoice: choice },

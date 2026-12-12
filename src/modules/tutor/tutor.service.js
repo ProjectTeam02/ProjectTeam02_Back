@@ -58,6 +58,7 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
   const personalizationEnabled = options.personalizationEnabled ?? env.tutorPersonalizationEnabled;
   const metadataEnabled = options.metadataEnabled ?? env.tutorMetadataEnabled;
   const verifiedContextEnabled = options.verifiedContextEnabled ?? env.tutorVerifiedContextEnabled;
+  const verifiedContextConceptCodes = new Set(options.verifiedContextConceptCodes ?? env.tutorVerifiedContextConceptCodes);
   const summaryEnabled = options.summaryEnabled ?? env.tutorSummaryEnabled;
 
   async function promptSummaryId(conversation) {
@@ -96,15 +97,13 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
 
   // #179 개념이 지정된 질문은 Backend가 승인 근거 경계(verifiedContext)를 만들어 보낸다.
   // 승인되지 않은 개념·출처·라이선스는 BLOCKED로 보내고 AI가 Fail-Closed 한다. 조회 실패 시에도 BLOCKED로 보낸다.
-  async function verifiedContextFor(context) {
-    const conceptId = context?.conceptId || null;
-    const conceptCode = context?.conceptCode || null;
-    if (!verifiedContextEnabled || (!conceptId && !conceptCode)) return null;
+  async function verifiedContextFor(context, conceptCode) {
+    if (!conceptCode || (!verifiedContextEnabled && !verifiedContextConceptCodes.has(conceptCode))) return null;
     try {
-      return await verifiedContextRepository.verifiedContext(dataSource.manager, { conceptId, conceptCode });
+      return await verifiedContextRepository.verifiedContext(dataSource.manager, { conceptId: context.conceptId, conceptCode });
     } catch (error) {
       console.warn(`[tutor] verifiedContext 조회 실패 (${error.code || error.name})`);
-      return { verificationStatus: 'BLOCKED', conceptCode: conceptCode || 'UNKNOWN', blockingReasons: ['VERIFIED_CONTEXT_UNAVAILABLE'] };
+      return { verificationStatus: 'BLOCKED', conceptCode, blockingReasons: ['VERIFIED_CONTEXT_UNAVAILABLE'] };
     }
   }
 
@@ -185,7 +184,7 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
     async sendMessage(userId, input, idempotencyKey) {
       const conversation = await ownedConversation(userId, input.conversationId);
       // #171 개념 코드·ID가 공개된 개념인지 먼저 확인 (사용량 차감·AI 호출 전에 422)
-      await assertKnownConcepts(dataSource.manager, input);
+      const conceptCode = await assertKnownConcepts(dataSource.manager, input);
       const attemptId = input.context?.attemptId;
       if (attemptId && !(await repoFor(LearningAttempt).existsBy({ attemptId, userId }))) {
         throw AppError.notFound('학습 응시를 찾을 수 없습니다.');
@@ -232,7 +231,7 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
       const requestId = crypto.randomUUID();
       const reservation = { requestId, userId, conversationId, requestType: 'TUTOR', status: 'RESERVED' };
       const personalizedContext = await personalizedContextFor(userId, input);
-      const verifiedContext = await verifiedContextFor(input.context);
+      const verifiedContext = await verifiedContextFor(input.context, conceptCode);
       const recommendationContext = metadataEnabled
         ? await recommendation.prepare(dataSource.manager, userId, input.context, personalizedContext) : null;
       const aiInput = recommendationContext ? { ...input, context: recommendationContext.context } : input;
@@ -303,8 +302,8 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
     async personalization(userId, query = {}) {
       const manager = dataSource.manager;
       const input = { context: { conceptCode: query.conceptCode || null, conceptId: query.conceptId || null, stageId: query.stageId || null } };
-      await assertKnownConcepts(manager, input);
-      const verifiedContext = await verifiedContextFor(input.context);
+      const contextConceptCode = await assertKnownConcepts(manager, input);
+      const verifiedContext = await verifiedContextFor(input.context, contextConceptCode);
       const personalizedContext = personalization
         ? personalizedDto.normalize(await personalization.build(userId, input, manager)) : null;
       const conceptCode = personalizedContext?.learnerProfile?.conceptCode || verifiedContext?.conceptCode || query.conceptCode || null;

@@ -10,18 +10,23 @@
 BEGIN;
 
 INSERT INTO character.costumes
-  (costume_code, name, description, flavor_text, category, price_coin, image_key, thumbnail_key, is_on_sale, sort_order)
-SELECT v.costume_code, v.name, v.description, v.flavor_text, 'OUTFIT', v.price_coin,
+  (costume_code, name, description, flavor_text, category, class_code, price_coin, image_key, thumbnail_key, is_on_sale, sort_order)
+SELECT v.costume_code, v.name, v.description, v.flavor_text, 'OUTFIT', v.class_code::"character"."class_code", v.price_coin,
        v.image_key, v.thumbnail_key, v.is_on_sale, v.sort_order
 FROM (VALUES
-  -- costume_code,     name,            description, flavor_text, price_coin, image_key,                       thumbnail_key,                    is_on_sale, sort_order
-  ('BLUE_DAWN_ROBE',  '푸른 새벽 로브', NULL,        NULL,         50,        'costumes/blue_dawn_robe.png',  'costumes/blue_dawn_robe.png',  true,       10),
-  ('STARLIGHT_ROBE',  '별빛 로브',      NULL,        NULL,        100,        'costumes/starlight_robe.png',  'costumes/starlight_robe.png',  true,       20),
-  ('GOLDEN_GUARDIAN', '황금 수호자',    NULL,        NULL,        150,        'costumes/golden_guardian.png', 'costumes/golden_guardian.png', true,       30)
-) AS v(costume_code, name, description, flavor_text, price_coin, image_key, thumbnail_key, is_on_sale, sort_order)
+  ('BLUE_DAWN_ROBE', '푸른 새벽 로브', NULL, NULL, 'MAGE', 50, 'costumes/blue_dawn_robe.png', 'costumes/blue_dawn_robe.png', true, 10),
+  ('STARLIGHT_ROBE', '별빛 로브', NULL, NULL, 'MAGE', 100, 'costumes/starlight_robe.png', 'costumes/starlight_robe.png', true, 20),
+  ('GOLDEN_GUARDIAN', '황금 수호자', NULL, NULL, 'WARRIOR', 150, 'costumes/golden_guardian.png', 'costumes/golden_guardian.png', true, 30),
+  ('JADE_FOREST_TRACKER', '비취숲 추적자', '비취색 후드와 금빛 잎 장식을 두른 궁수 코스튬이에요.', NULL, 'ARCHER', 150, 'costumes/jade_forest_tracker.png', 'costumes/jade_forest_tracker.png', true, 40),
+  ('EMBER_SENTINEL', '잿불 파수꾼', '잿빛 갑옷과 잔불이 감도는 검을 든 검사 코스튬이에요.', NULL, 'WARRIOR', 150, 'costumes/ember_sentinel.png', 'costumes/ember_sentinel.png', true, 50),
+  ('FROST_VANGUARD', '서리 선봉대', '서리빛 검과 얼음 장식 방패를 든 검사 코스튬이에요.', NULL, 'WARRIOR', 200, 'costumes/frost_vanguard.png', 'costumes/frost_vanguard.png', true, 60),
+  ('TWILIGHT_ORACLE', '황혼의 현자', '보랏빛 로브와 황혼의 수정을 든 마법사 코스튬이에요.', NULL, 'MAGE', 200, 'costumes/twilight_oracle.png', 'costumes/twilight_oracle.png', true, 70),
+  ('CRIMSON_HAWK', '붉은매 사냥꾼', '붉은 후드와 깃털 장식 활을 든 궁수 코스튬이에요.', NULL, 'ARCHER', 150, 'costumes/crimson_hawk.png', 'costumes/crimson_hawk.png', true, 80),
+  ('MOONLIT_RANGER', '달숲 길잡이', '달빛 장식과 은빛 활을 든 궁수 코스튬이에요.', NULL, 'ARCHER', 200, 'costumes/moonlit_ranger.png', 'costumes/moonlit_ranger.png', true, 90)
+) AS v(costume_code, name, description, flavor_text, class_code, price_coin, image_key, thumbnail_key, is_on_sale, sort_order)
 ON CONFLICT (costume_code) DO UPDATE SET
   name = EXCLUDED.name, description = EXCLUDED.description, flavor_text = EXCLUDED.flavor_text,
-  price_coin = EXCLUDED.price_coin, image_key = EXCLUDED.image_key, thumbnail_key = EXCLUDED.thumbnail_key,
+  class_code = EXCLUDED.class_code, price_coin = EXCLUDED.price_coin, image_key = EXCLUDED.image_key, thumbnail_key = EXCLUDED.thumbnail_key,
   is_on_sale = EXCLUDED.is_on_sale, sort_order = EXCLUDED.sort_order, updated_at = now();
 
 -- 검증: 어긋나면 오류를 내고 위 변경을 모두 취소

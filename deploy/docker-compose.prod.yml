@@ -54,6 +54,35 @@ services:
     restart: unless-stopped
     logging: *logging
 
+  # 2차 배포에서만 활성화하며, 같은 Compose 네트워크의 백엔드에서 호출합니다.
+  review-generator:
+    profiles: ["review-generator"]
+    image: ${ECR_REGISTRY:?ECR_REGISTRY 필요}/leren-review-generator:${REVIEW_GENERATOR_TAG:-disabled}
+    env_file:
+      - path: /opt/leren/env/review-generator.env
+        format: raw
+        required: false
+    environment:
+      LEREN_REVIEW_SOURCE_MANIFEST: /app/artifacts/evidence-2026-12/approved-manifest.json
+    volumes:
+      - type: bind
+        source: /opt/leren/env/review-sources.json
+        target: /app/artifacts/evidence-2026-12/approved-manifest.json
+        read_only: true
+        bind:
+          create_host_path: false
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=3).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+      start_period: 15s
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *logging
+
   # 배포 때만 실행 (deploy.sh). 마이그레이션 계정(migrator) 비밀번호는 이 컨테이너에만 들어갑니다.
   migrate:
     image: ${ECR_REGISTRY:?ECR_REGISTRY 필요}/leren-backend:${BACKEND_TAG:?BACKEND_TAG 필요}

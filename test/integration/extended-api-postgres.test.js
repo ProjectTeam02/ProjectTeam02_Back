@@ -13,7 +13,7 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
   const { AppDataSource: db, User, UserSession, AccountToken, Topic, Stage, Concept, Question,
     QuestionChoice, StageQuestion, TopicPrerequisite, StageConcept, ConceptSection, LearningAttempt, QuestionSubmission,
     UserStageProgress, ReviewItem, ReviewMission,
-    Costume, UserCostume, UserEquippedCostume, UserWallet, UserGrowth, CharacterClass, UserCharacter, CoinLedger, ExpLedger,
+    Costume, UserCostume, UserWallet, UserGrowth, CharacterClass, UserCharacter, CoinLedger, ExpLedger,
     UserSetting, AiConversation } = require('@leren/database');
   const env = require('../../src/config/env');
   const previous = { ...db.options };
@@ -254,11 +254,11 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
     body: { itemId: saleCostume.itemId, requestId: `purchase-${suffix}` } });
   assert.equal(otherUserSameRequestId.status, 409, JSON.stringify(otherUserSameRequestId.body));
 
-  await t.test('job changes are scoped to the signed-in account and preserve outfit, rewards and history', async () => {
+  await t.test('job changes equip the selected default and preserve rewards and history', async () => {
     const path = '/api/v1/users/me/character/class';
     const change = (body, options = {}) => request(path, { method: 'PATCH', body, ...options });
     // 보유 코스튬은 직업 변경 시 기본 한벌옷이 추가되므로(#147) 따로 비교한다
-    const snapshot = () => Promise.all([UserGrowth, UserWallet, CoinLedger, UserEquippedCostume, LearningAttempt, UserStageProgress]
+    const snapshot = () => Promise.all([UserGrowth, UserWallet, CoinLedger, LearningAttempt, UserStageProgress]
       .map(entity => db.getRepository(entity).findBy({ userId: user.userId })));
     const ownedCostumes = async () => (await db.getRepository(UserCostume).findBy({ userId: user.userId }))
       .sort((a, b) => a.itemId.localeCompare(b.itemId));
@@ -277,7 +277,10 @@ test('P0~P2 확장 API는 실제 Express·PostgreSQL 성공 경로를 사용한�
 
     for (const classCode of ['MAGE', 'ARCHER', 'WARRIOR']) {
       assert.equal(ok(await change({ classCode })).classCode, classCode);
-      assert.equal(ok(await request('/api/v1/users/me')).characterClass.classCode, classCode);
+      const profile = ok(await request('/api/v1/users/me'));
+      const job = await db.getRepository(CharacterClass).findOneByOrFail({ classCode });
+      assert.equal(profile.characterClass.classCode, classCode);
+      assert.deepEqual(profile.equippedCostumes.map(item => item.itemId), [job.defaultItemId]);
     }
 
     const selected = await db.getRepository(UserCharacter).findOneByOrFail({ userId: user.userId });

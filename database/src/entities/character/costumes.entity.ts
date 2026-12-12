@@ -1,8 +1,8 @@
 // 자동 생성: leren_erd.dbml (rev.5) 기준 (character.costumes)
 import { Check, Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, Unique, UpdateDateColumn } from 'typeorm';
-import { CostumeCategory } from '../common/enums';
+import { ClassCode, CostumeCategory } from '../common/enums';
 
-/** 모든 직업이 사용할 수 있는 한벌옷 상품. */
+/** 한벌옷 상품과 장착 시 적용할 직업을 보관합니다. */
 @Unique('costumes_costume_code_key', ['costumeCode'])
 @Index('costumes_category_sort_order_idx', ['category', 'sortOrder'])
 @Index('costumes_item_id_category_idx', ['itemId', 'category'], { unique: true })
@@ -33,6 +33,10 @@ export class Costume {
   /** 공용 한벌옷 분류. API category */
   @Column({ name: 'category', type: 'enum', enum: CostumeCategory, enumName: 'costume_category' })
   category!: CostumeCategory;
+
+  /** 연결된 직업이 없으면 장착할 때 현재 직업을 유지합니다. */
+  @Column({ name: 'class_code', type: 'enum', enum: ClassCode, enumName: 'class_code', nullable: true })
+  classCode!: ClassCode | null;
 
   /** 가격(코인). 판매 중이면 필수, 0 이상 */
   @Column({ name: 'price_coin', type: 'integer', nullable: true })
