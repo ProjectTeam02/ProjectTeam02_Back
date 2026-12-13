@@ -85,7 +85,12 @@ test('OUTFIT migration preserves existing items, purchases and current equipment
   // 이관 직후 데이터는 위에서 검증하고, 현재 API는 현재 엔티티 버전까지 마이그레이션한 뒤 호출합니다.
   await upgraded.destroy();
   await current.initialize();
+  // DropUnusedTables는 보관함에 행이 남아 있으면 아무것도 지우지 않고 중단하고, 비운 뒤에만 테이블을 삭제합니다.
+  await assert.rejects(() => current.runMigrations(), /legacy_equipped_costumes에 데이터가 있어 삭제를 중단/);
+  assert.equal((await current.query('SELECT count(*)::int AS n FROM character.legacy_equipped_costumes'))[0].n, 2);
+  await current.query('DELETE FROM character.legacy_equipped_costumes');
   await current.runMigrations();
+  assert.equal((await current.query(`SELECT to_regclass('character.legacy_equipped_costumes') AS archive`))[0].archive, null);
 
   const E = require('@leren/database');
   const appDb = E.AppDataSource;

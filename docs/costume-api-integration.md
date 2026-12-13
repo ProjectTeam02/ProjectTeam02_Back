@@ -139,6 +139,6 @@ WARRIOR·MAGE·ARCHER는 같은 판매 상품을 조회하고 각각 `itemId` �
 
 ## 기존 DB 전환
 
-`1795080000000-SharedCostumeOutfit`은 트랜잭션에서 상품과 장착을 `OUTFIT`으로 바꿉니다. 상품 ID, SKU, 가격, 소유·구매행, 잔액·원장은 유지합니다. 장착 두 건이 있으면 #139와 같은 `equipped_at DESC, item_id ASC` 기준으로 한 건을 유지합니다. 다른 한 건은 원래 분류와 시각을 그대로 `character.legacy_equipped_costumes`에 보관합니다. 보관 테이블은 장착 조회 및 쓰기에 사용하지 않습니다.
+`1795080000000-SharedCostumeOutfit`은 트랜잭션에서 상품과 장착을 `OUTFIT`으로 바꿉니다. 상품 ID, SKU, 가격, 소유·구매행, 잔액·원장은 유지합니다. 장착 두 건이 있으면 #139와 같은 `equipped_at DESC, item_id ASC` 기준으로 한 건을 유지합니다. 다른 한 건은 원래 분류와 시각을 그대로 `character.legacy_equipped_costumes`에 보관합니다. 보관 테이블은 장착 조회 및 쓰기에 사용하지 않습니다. 운영 RDS에서 보관된 행이 0건임을 확인해 `1796000000000-DropUnusedTables`에서 이 테이블을 삭제했습니다 (행이 남아 있으면 이 Migration은 아무것도 지우지 않고 중단합니다).
 
 배포 시 장착·구매 쓰기를 중지하고 스냅샷을 만든 뒤 Migration과 새 백엔드 배포를 같은 점검 구간에서 진행합니다. 배포 스크립트가 기존 서버를 유지한 채 Migration을 실행하는 환경에서는 트래픽을 먼저 중지합니다. 재개 전 전체 목록·구매·장착을 확인합니다. 기존 상품 분류를 `OUTFIT`에서 역산할 수 없으므로 자동 다운 Migration은 중단됩니다. 쓰기 재개 전 되돌려야 하면 사전 스냅샷과 이전 백엔드 버전을 함께 복구합니다.

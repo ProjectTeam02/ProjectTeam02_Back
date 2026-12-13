@@ -126,6 +126,7 @@ AI 서버 설정: `DATABASE_URL`은 `ai_user` 계정, `VECTOR_STORE_SCHEMA=ai` (
 | — | `03_ai_tables.sql` + `sql/ai/drop_chunk_embedding.sql` | ai 스키마 `rag_document_chunks.embedding`(항상 null) 제거. 벡터는 `data_projectteam02`에만 저장 |
 | #139 | `SharedCostumeOutfit` | 코스튬 분류를 공용 한벌옷 `OUTFIT` 하나로 통일, 사용자당 장착 1벌. 두 번째 장착 행은 `legacy_equipped_costumes`에 보관 |
 | — | `ClassDefaultCostume` | 직업 기본 한벌옷: `character_classes.default_item_id`(필수, FK) 추가, 기본 한벌옷 3개(`WARRIOR/MAGE/ARCHER_DEFAULT_OUTFIT`, 판매 안 함) 생성, 기존 사용자 지급·빈 장착 채움, `costumes.is_default` 삭제 |
+| — | `DropUnusedTables` | 미사용 빈 테이블 6개 삭제 (2026-12-13 운영 사용 통계·코드 참조 확인): `legacy_equipped_costumes`(#139 보관함), `glossary_terms`·`concept_terms`(용어), `badges`·`user_badges`(배지), `ai_user_memories`(장기 메모리) + Enum `ai_memory_type`·`ai_memory_status`. 행이 하나라도 있으면 삭제하지 않고 중단. down은 같은 구조의 빈 테이블을 다시 만듦 |
 
 ## 서비스 코드에서 지킬 규칙 (DB 제약으로 강제 불가)
 
@@ -137,14 +138,11 @@ AI 서버 설정: `DATABASE_URL`은 `ai_user` 계정, `VECTOR_STORE_SCHEMA=ai` (
 - 선택지는 문항당 4개·정답 1개, NORMAL Stage의 `stage_concepts`는 1행
 - 던전 흐름(rev.8): 입장 → 개념 학습(`concept_sections`) → 전투. 학습 마지막 페이지에서만 전투 시작 가능(`read_completed_at`, 건너뛰기 없음). BOSS Stage는 학습 카드 없이 전투만 (`content_position` 저장 요청 거부)
 - 학습 화면 헤드라인 = `concepts.short_definition`. 생활 속 예시는 EXAMPLE 카드 `body`(텍스트)
-- 클리어 화면 "학습 키워드 N개" = 던전 개념의 `concept_terms` 수 (`concept_code` 기준)
 - 목표 달성률(rev.8): `goal_count`가 null이면 표시 안 함. 기간은 `goal_period = WEEKLY` → 이번 주(월요일 00:00, `timezone` 기준) 실적 ÷ `goal_count`
-- 배지(rev.8): 지급 조건 미정. 조건을 확인하는 트랜잭션에서 `user_badges` INSERT, PK 중복(23505)이면 이미 받은 배지로 처리. 탈퇴 후에도 유지
 - `concept_code`, `question_code`, `document_id`, `chunk_id`, `coin_ledger.ref_id`는 FK 없는 논리 참조 → 저장 시 존재 여부 검증
 - AI 일일 한도는 서버 설정값 + 오늘 `usageDate`의 TUTOR 요청 수 (`usageDate`는 넣지 않음)
 - 회원 탈퇴: `accountStatus = WITHDRAWN`과 `withdrawnAt`을 함께 기록, 개인정보 비우기, 학습·보상 기록 유지
 - AI 근거 저장: 내부 API 응답 `sources[]`를 그대로 저장 (`documentVersion`은 null 가능). 내부 API 요청 DTO는 질문·메시지 4,000자, history 50개, summary 12,000자 이하
 - API 응답에는 엔티티 대신 DTO 사용 (`passwordHash`, 제출 전 `isCorrect` 노출 금지)
 - 멀티턴 요약(rev.7): 요약을 받으면 한 트랜잭션에서 `ai_conversation_summaries` INSERT → `ai_conversations.summary`·`summary_until_seq` UPDATE (조건: 기존 `summary_until_seq`가 내가 읽은 값과 같을 때). 답변 저장 시 그때 보낸 요약의 `summary_id`를 assistant 메시지에 기록
-- 장기 메모리(rev.7): `memory_key`가 있으면 (user_id, memory_type, memory_key)로 upsert, 없애는 건 DELETE 대신 `status = ARCHIVED` + `archived_at`. 요청에는 ACTIVE만 담고 `last_used_at` 갱신
-- 회원 탈퇴 시 AI 데이터 (2026-11-03 결정: 행은 남기고 본문만 비움, 한 트랜잭션): 메시지 `content = ''`·`rewritten_query`·`summary_id` null → `ai_conversation_summaries` 삭제 → 대화방 `title`·`summary`·`summary_until_seq` null → `ai_user_memories` 삭제. 근거(`ai_message_sources`)·사용량(`ai_requests`)은 개인 내용이 없어 유지 (`sql/test/constraint_test.sql` 63~67)
+- 회원 탈퇴 시 AI 데이터 (2026-11-03 결정: 행은 남기고 본문만 비움, 한 트랜잭션): 메시지 `content = ''`·`rewritten_query`·`summary_id` null → `ai_conversation_summaries` 삭제 → 대화방 `title`·`summary`·`summary_until_seq` null. 근거(`ai_message_sources`)·사용량(`ai_requests`)은 개인 내용이 없어 유지 (`sql/test/constraint_test.sql` 63~67)
