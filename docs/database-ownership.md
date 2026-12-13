@@ -7,7 +7,7 @@
 - **기준은 `database/` 패키지의 엔티티와 마이그레이션**입니다. 설계 문서(`database/docs/leren_erd.dbml`, 테이블 정의서, ERD)는 같은 내용을 따라갑니다.
 - ORM은 TypeORM 0.3 (Prisma 사용 안 함). 서버 코드는 `require('@leren/database')`로 엔티티·Enum·DataSource를 가져옵니다.
 - ai 스키마(문서·청크·임베딩, pgvector)의 **DDL도 DB 담당이 관리**합니다 (2026-11 변경, 이전 ProjectTeam02_AI #5 합의는 "FastAPI가 직접 생성"). 스키마·계정·pgvector는 `database/sql/init/02_ai_schema.sql`, RAG 메타 테이블은 `03_ai_tables.sql`, 벡터 테이블(`ai.data_projectteam02`)은 `04_ai_vector_table.sql`(모두 소유자 `ai_user`, #96), 벡터 검색 인덱스는 `database/sql/ai/vector_indexes.sql`. AI 서버는 테이블을 만들지 않고(`perform_setup=False`) 데이터 적재·검색만 하며, RDS에서 `create_tables()`·`migrations/*.sql`을 실행하지 않습니다.
-- AI Tutor 대화 기록·멀티턴 메모리 6개 테이블(`ai_conversations`, `ai_conversation_summaries`, `ai_messages`, `ai_message_sources`, `ai_requests`, `ai_user_memories`)은 백엔드(`tutor` 스키마) 소유입니다. AI 서버는 이 테이블에 직접 접근하지 않고, Node가 요청에 담아 보내고 응답을 저장합니다. app 스키마는 `document_id`·`chunk_id`를 FK 없이 논리 참조만 하고, `app_user`는 `ai.rag_documents`만 읽을 수 있습니다. 자세한 내용은 `database/docs/AI_DB.md`.
+- AI Tutor 대화 기록·멀티턴 메모리 5개 테이블(`ai_conversations`, `ai_conversation_summaries`, `ai_messages`, `ai_message_sources`, `ai_requests`)은 백엔드(`tutor` 스키마) 소유입니다. AI 서버는 이 테이블에 직접 접근하지 않고, Node가 요청에 담아 보내고 응답을 저장합니다. app 스키마는 `document_id`·`chunk_id`를 FK 없이 논리 참조만 하고, `app_user`는 `ai.rag_documents`만 읽을 수 있습니다. 자세한 내용은 `database/docs/AI_DB.md`.
 
 ## 데이터 경계 (영역별 엔티티 폴더 = DB 스키마)
 
@@ -17,16 +17,16 @@
 | 캐릭터·상점 | `character/` → `character` | character_classes, costumes, user_characters, user_costumes, user_equipped_costumes | characters, costumes |
 | 학습 콘텐츠 | `content/` → `content` | topics, stages, concepts, concept_sections, questions, question_choices 외 | topics, stages, concepts, questions |
 | 진행도·퀴즈 | `progress/` → `learning` | user_stage_progress, learning_attempts, question_submissions | learning, quizzes |
-| 보상·성장 | `reward/` → `reward` | user_growth, user_wallets, exp_ledger, coin_ledger, level_thresholds, badges, user_badges | rewards |
+| 보상·성장 | `reward/` → `reward` | user_growth, user_wallets, exp_ledger, coin_ledger, level_thresholds | rewards |
 | 오답·복습·일정 | `review/` → `review` | review_items, review_missions, review_attempts, review_submissions, study_plans | reviews, calendar |
-| AI Tutor | `ai/` → `tutor` | ai_conversations, ai_conversation_summaries, ai_messages, ai_message_sources, ai_requests, ai_user_memories | tutor |
+| AI Tutor | `ai/` → `tutor` | ai_conversations, ai_conversation_summaries, ai_messages, ai_message_sources, ai_requests | tutor |
 | RAG 문서·벡터 (ai 스키마) | `sql/init/03_ai_tables.sql`, `04_ai_vector_table.sql` | ai.rag_documents, ai.rag_document_chunks, ai.rag_index_configurations, ai.data_projectteam02 | AI 서버 (FastAPI) |
 
 ## 변경 절차
 
 1. DB 변경이 필요하면 DB 담당에게 요청 (이슈 또는 PR 코멘트)
 2. 엔티티 수정 + 새 마이그레이션 + 문서 갱신을 한 PR로
-3. CI `db-check`(컴파일·마이그레이션·차이 없음·연동 21개·SQL 제약 103개·ai 스키마 8개·ai 테이블 21개) 통과 후 병합
+3. CI `db-check`(컴파일·마이그레이션·차이 없음·연동 21개·SQL 제약 99개·ai 스키마 8개·ai 테이블 25개) 통과 후 병합
 4. 병합된 마이그레이션은 수정하지 않고, 바꿀 게 있으면 새 마이그레이션 추가
 
 자세한 사용법은 `database/README.md`, 엔티티 목록은 `database/docs/ENTITIES.md`를 봅니다.

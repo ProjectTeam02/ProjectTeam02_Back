@@ -1,7 +1,7 @@
 -- BE-02 개념–근거 문서 연결 후보 추출 (읽기 전용, app_user로 실행)
 -- 결과: CSV 1개 (psql --csv -f ... -o 파일.csv). 사람이 approve 열에 Y를 적어 load_concept_source_documents.sql로 적재
 -- 매칭 기준 (공백·가운뎃점·괄호·슬래시·하이픈을 지우고 소문자로 비교)
---   EXACT   : 개념 이름 또는 연결된 용어(concept_terms)가 문서 제목(또는 '/'로 나뉜 별칭, 괄호 앞 이름)과 같음
+--   EXACT   : 개념 이름이 문서 제목(또는 '/'로 나뉜 별칭, 괄호 앞 이름)과 같음
 --   PARTIAL : 한쪽 이름이 다른 쪽에 포함됨 (2글자 이상). 오탐이 있으니 꼭 확인
 -- 대상: 코드별 기준 버전(PUBLISHED 중 최신), 승인(approved)된 BOK·KDI 문서
 
@@ -11,13 +11,8 @@ WITH base AS (                                               -- 코드별 기준
   WHERE status = 'PUBLISHED'
   ORDER BY concept_code, version DESC
 ),
-concept_keys AS (                                            -- 개념 쪽 비교 이름: 개념 이름 + 연결 용어
+concept_keys AS (                                            -- 개념 쪽 비교 이름: 개념 이름 (용어 테이블은 DropUnusedTables에서 삭제)
   SELECT b.concept_code, b.title AS concept_title, 'TITLE' AS key_from, b.title AS key_text FROM base b
-  UNION
-  SELECT b.concept_code, b.title, 'TERM', g.term
-  FROM base b
-  JOIN content.concept_terms ct ON ct.concept_code = b.concept_code
-  JOIN content.glossary_terms g ON g.term_id = ct.term_id
 ),
 doc_keys AS (                                                -- 문서 쪽 비교 이름: 제목 전체 + '/' 별칭 + 괄호 앞 이름
   SELECT d.document_id, d.title, d.source_id, k.alias
@@ -53,7 +48,7 @@ best AS (                                                    -- 개념·문서 �
 SELECT concept_code,                                         -- 개념 코드
        concept_title,                                        -- 개념 이름
        match_type,                                           -- EXACT / PARTIAL
-       key_from || ':' || key_text AS matched_by,            -- 어떤 이름으로 매칭됐는지 (TITLE:개념명 / TERM:용어)
+       key_from || ':' || key_text AS matched_by,            -- 어떤 이름으로 매칭됐는지 (TITLE:개념명)
        document_id,                                          -- 문서 ID (적재 대상)
        doc_title,                                            -- 문서 제목
        source_id,                                            -- 출처
