@@ -3,6 +3,7 @@
 - 작성: 2026-11-02, DB 담당
 - 기준: 백엔드 `main` e16d252 + 이 브랜치(`feat/ai-multiturn-db`), AI 레포 `main` 453ebea
 - 결정: AI 관련 DB(tutor 스키마의 AI 테이블 + ai 스키마, #98 전에는 app 스키마)는 **DB 담당이 모두 관리**. AI 파트는 멀티턴 로직을 구현하고, DB 구조 변경이 필요하면 DB 담당에게 요청
+- **2026-12-13 변경**: 장기 메모리 `ai_user_memories`는 서버 구현 없이 0행으로 남아 `DropUnusedTables` 마이그레이션에서 삭제했습니다. 아래 장기 메모리 설계·SQL은 기록용이며, 다시 도입할 때는 새 마이그레이션으로 추가합니다
 
 ## 1. 전체 구성
 
@@ -38,7 +39,7 @@ AI 서버는 상태를 갖지 않습니다. 대화 기록·요약·장기 메모
 | app | `ai_message_sources` | 답변별 인용 근거 (문서·청크·순위·점수) | Node |
 | app | `ai_requests` | AI 호출 기록·비용·일일 한도 (`TUTOR`만 한도 집계, `SUMMARIZE`는 제외) | Node |
 | app | **`ai_conversation_summaries`** (rev.7) | 요약 이력. 요약할 때마다 1행 추가 | Node |
-| app | **`ai_user_memories`** (rev.7) | 대화방을 넘는 사용자 장기 메모리 | Node |
+| app | ~~`ai_user_memories`~~ (rev.7, 2026-12-13 삭제) | 대화방을 넘는 사용자 장기 메모리 (구현 안 됨) | — |
 | ai | **`rag_documents`** (rev.7) | 원문 문서 메타 (제목, 출처, 검수 상태, content_hash) | AI 서버 (적재) |
 | ai | **`rag_document_chunks`** (rev.7) | 청크 메타·본문 기록 (벡터 없음) | AI 서버 (적재) |
 | ai | **`rag_index_configurations`** (rev.7) | 컬렉션별 임베딩 모델·차원 (불일치 시 적재 거부) | AI 서버 (적재) |
@@ -77,7 +78,7 @@ AI 서버는 상태를 갖지 않습니다. 대화 기록·요약·장기 메모
 |---|---|---|---|
 | ① 최근 대화 | `ai_messages` (요약 이후 + COMPLETED) | 매 턴. 대명사·생략 해석 | Node (질문·답변 저장) |
 | ② 요약 | `ai_conversation_summaries` → `ai_conversations.summary` | 요약 안 된 메시지가 많아질 때 (예: 16개 초과, 최근 6~8개는 원문 유지) | AI 서버가 생성, Node 저장 |
-| ③ 장기 메모리 | `ai_user_memories` (ACTIVE) | 매 턴. 설명 방식·오개념·목표 개인화 | AI 서버가 추출, Node 저장 |
+| ③ 장기 메모리 (2026-12-13 테이블 삭제, 미구현) | ~~`ai_user_memories`~~ | — | — |
 
 ### 5.2 한 턴의 DB 흐름 (Node)
 
