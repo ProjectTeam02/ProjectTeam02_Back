@@ -56,8 +56,9 @@ module.exports = {
     '/api/v1/calendar/plans/{planId}': {
       patch: {
         tags: ['Calendar'], security: [{ bearerAuth: [] }], summary: '내 학습 일정 부분 수정', parameters,
-        description: '본인의 삭제되지 않은 일정만 수정합니다. 완료 상태는 유지합니다.', requestBody: body('SchedulePatchRequest'),
-        responses: { 200: success('수정된 일정', 'ScheduleResponse'), ...commonErrors, 404: error('일정 없음/타인 소유/이미 삭제됨을 동일하게 처리') },
+        description: '본인의 삭제되지 않은 일정만 수정합니다. 완료한 일정은 목표 문구만 수정할 수 있습니다.', requestBody: body('SchedulePatchRequest'),
+        responses: { 200: success('수정된 일정', 'ScheduleResponse'), ...commonErrors, 404: error('일정 없음/타인 소유/이미 삭제됨을 동일하게 처리'),
+          409: error('완료한 일정의 날짜, 유형 또는 학습 대상 변경') },
       },
       delete: {
         tags: ['Calendar'], security: [{ bearerAuth: [] }], summary: '내 학습 일정 소프트 삭제', parameters,

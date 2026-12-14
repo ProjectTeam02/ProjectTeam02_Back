@@ -144,6 +144,8 @@ test('MVP quiz, shop and notifications through Express and isolated PostgreSQL',
 
   await t.test('notification GET is read-only, PATCH persists, scheduler only sends configured reminders', async () => {
     const path = '/users/me/notification-settings';
+    const { supportsScheduleReminder } = require('../../src/modules/notifications/notification-settings.repository');
+    const supported = supportsScheduleReminder(db);
     const settings = db.getRepository(E.UserSetting);
     const existing = await learner('MVP saved fixture');
     await save(E.UserSetting, { userId: existing.userId, reminderEnabled: false, timezone: 'UTC' });
@@ -158,7 +160,8 @@ test('MVP quiz, shop and notifications through Express and isolated PostgreSQL',
     }
     for (let i = 0; i < 2; i++) {
       assert.deepEqual(await expect(200, 'GET', path),
-        { reminderEnabled: false, reminderTime: null, timezone: 'Asia/Seoul', updatedAt: null });
+        { reminderEnabled: false, reminderTime: null, timezone: 'Asia/Seoul', updatedAt: null,
+          ...(supported && { scheduleReminderEnabled: false }) });
     }
     assert.equal(await settings.countBy({ userId: user.userId }), 0);
     assert.equal((await expect(200, 'GET', path, undefined, existing.token)).updatedAt, original.toISOString());
@@ -169,6 +172,16 @@ test('MVP quiz, shop and notifications through Express and isolated PostgreSQL',
     assert.ok(saved.updatedAt);
     assert.equal(await settings.countBy({ userId: user.userId }), 1);
     assert.deepEqual(await expect(200, 'GET', path), saved);
+    if (supported) {
+      const updated = await expect(200, 'PATCH', path, { scheduleReminderEnabled: true });
+      assert.equal(updated.scheduleReminderEnabled, true);
+      assert.equal(updated.reminderTime, '20:30:00');
+      assert.equal(updated.reminderEnabled, true);
+      assert.deepEqual(await expect(200, 'GET', path), updated);
+    } else {
+      await expect(503, 'PATCH', path, { scheduleReminderEnabled: true });
+      assert.deepEqual(await expect(200, 'GET', path), saved);
+    }
     assert.equal((await push.runOnce(at)).sent, 1);
     assert.equal((await push.runOnce(at)).reserved, 0);
   });

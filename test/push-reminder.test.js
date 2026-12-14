@@ -3,7 +3,7 @@ const test = require('node:test');
 const { createPushClient, PushSendError } = require('../src/modules/notifications/push.client');
 const reminderService = require('../src/modules/notifications/reminder.service');
 const { createReminderScheduler, startReminderScheduler } = require('../src/modules/notifications/reminder.scheduler');
-const message = require('../src/modules/notifications/reminder.message');
+const { reminderMessage } = require('../src/modules/notifications/reminder.message');
 
 // E-2 학습 알림 발송: Expo 클라이언트, 발송 서비스(가짜 DB·가짜 클라이언트), 스케줄러 스위치
 const config = { expoPushUrl: 'https://push.test/send', expoAccessToken: null, expoPushTimeoutMs: 1000 };
@@ -48,12 +48,26 @@ test('Expo 클라이언트: HTTP 오류·잘못된 응답·네트워크 오류�
   }
 });
 
-test('알림 문구는 고정값 (제목 Leren)', () => {
-  assert.equal(message.title, 'Leren');
-  assert.equal(message.body, '오늘의 경제 학습, 잠깐 해볼까요?');
+test('기존 학습 시작 알림의 제목, 본문, 이동 정보와 채널을 유지한다', () => {
   assert.deepEqual(reminderService.buildMessage({ pushToken: token(1) }), {
     to: token(1), title: 'Leren', body: '오늘의 경제 학습, 잠깐 해볼까요?', data: { type: 'LEARNING_REMINDER' }, sound: 'default', channelId: 'default',
   });
+});
+
+test('일정 안내는 공개 제목·종류·남은 건수만 사용하고 사용자 목표는 노출하지 않는다', () => {
+  const plan = { type: 'SCHEDULE_REMINDER', scheduledDate: '2026-12-14', stageTitle: '수요와 공급',
+    conceptTitle: '수요의 법칙', goal: '개인 메모', remaining: 1, planType: 'NEW_LEARNING' };
+  const one = reminderMessage(plan);
+  assert.deepEqual(one.data, { type: 'SCHEDULE_REMINDER', scheduledDate: plan.scheduledDate });
+  assert.match(one.body, /수요와 공급/);
+  assert.doesNotMatch(JSON.stringify(one), /개인 메모/);
+  assert.match(reminderMessage({ ...plan, planType: 'REVIEW' }).body, /수요의 법칙.*복습/);
+  assert.match(reminderMessage({ ...plan, remaining: 3 }).body, /수요와 공급.*외 2개/);
+  const fallback = reminderMessage({ ...plan, stageTitle: null, conceptTitle: null });
+  assert.doesNotMatch(fallback.body, /개인 메모|null|undefined/);
+  const merged = reminderMessage({ ...plan, type: 'LEARNING_REMINDER', combined: true });
+  assert.match(merged.body, /수요와 공급/);
+  assert.deepEqual(merged.data, { type: 'LEARNING_REMINDER' });
 });
 
 // SQL 종류별로 가짜 결과를 돌려주는 DB
@@ -61,6 +75,7 @@ function fakeDataSource({ reserved, devices }) {
   const calls = [];
   return {
     calls,
+    getRepository: () => ({ metadata: { findColumnWithPropertyName: () => ({ enum: ['LEARNING_REMINDER'] }) } }),
     query: async (sql, params) => {
       calls.push({ sql, params });
       if (sql.includes('INSERT INTO account.notification_logs')) return reserved;

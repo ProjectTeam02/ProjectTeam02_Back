@@ -8,7 +8,7 @@ const AppError = require('../../common/errors/AppError');
 const userRepository = require('./user.repository');
 const { formatMyPage } = require('./dto/userResponse.dto');
 const notificationSetting = require('../notifications/dto/notificationSetting.dto');
-const saveNotificationSettings = require('../notifications/notification-settings.repository');
+const { saveNotificationSettings } = require('../notifications/notification-settings.repository');
 
 function service(dataSource = AppDataSource) {
   const repository = userRepository(dataSource);
