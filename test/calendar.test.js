@@ -287,6 +287,9 @@ test('schedule mutation preserves completed learning, quiz answers, review recor
   const plan = await create();
   const completedAt = new Date('2026-11-01T00:00:00Z');
   Object.assign(db.rows(StudyPlan)[0], { status: 'DONE', completedAt });
+  for (const change of [{ scheduledDate: '2030-12-24' }, { planType: 'REVIEW' }]) {
+    assert.equal((await request('PATCH', `/${plan.planId}`, change)).status, 409);
+  }
   const changed = await request('PATCH', `/${plan.planId}`, { goal: '수정 목표' });
   assert.equal(changed.status, 200);
   assert.equal(changed.body.data.status, 'DONE');

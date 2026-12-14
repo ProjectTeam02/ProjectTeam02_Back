@@ -24,6 +24,10 @@ export class UserSetting {
   @Column({ name: 'goal_period', type: 'enum', enum: GoalPeriod, enumName: 'goal_period', default: GoalPeriod.Weekly })
   goalPeriod!: GoalPeriod;
 
+  /** 오늘의 학습 일정 안내 사용 여부 (한국 시간 오전 9시). API scheduleReminderEnabled */
+  @Column({ name: 'schedule_reminder_enabled', type: 'boolean', default: false })
+  scheduleReminderEnabled!: boolean;
+
   /** 학습 알림 사용 여부. API reminderEnabled */
   @Column({ name: 'reminder_enabled', type: 'boolean', default: false })
   reminderEnabled!: boolean;

@@ -56,12 +56,17 @@ module.exports = function service(dataSource = AppDataSource) {
         const schedules = repository(manager);
         const plan = await schedules.findActive(userId, planId, true);
         if (!plan) throw AppError.notFound('일정을 찾을 수 없습니다.');
+        // 다른 화면에서 이미 채점된 일정을 옮기면 새 날짜의 알림까지 완료 처리된다.
+        const targetKeys = ['scheduledDate', 'planType', 'stageId', 'conceptId'];
+        if (plan.status === 'DONE' && targetKeys.some(key => key in values && values[key] !== plan[key])) {
+          throw AppError.conflict('이미 완료한 일정입니다. 다른 날짜나 학습 대상으로 새 일정을 등록해 주세요.');
+        }
         const merged = {
           stageId: plan.stageId, conceptId: plan.conceptId, ...values,
         };
         const topic = await resolveTopic(manager, merged);
         const updates = {};
-        for (const key of ['scheduledDate', 'planType', 'stageId', 'conceptId']) {
+        for (const key of targetKeys) {
           if (Object.prototype.hasOwnProperty.call(values, key)) updates[key] = values[key];
         }
         if (Object.prototype.hasOwnProperty.call(values, 'goal')) updates.title = values.goal;

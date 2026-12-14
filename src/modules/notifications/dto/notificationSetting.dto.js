@@ -7,15 +7,16 @@
  * 주의: 응답에 엔티티를 그대로 넘기지 않고 필드를 고정한다. 목표(goal_count)는 알림 설정이 아니므로 응답하지 않는다.
  *
  * 공식 PATCH Body (모두 선택, 최소 1개)
- *   reminderEnabled boolean                       user_settings.reminder_enabled
+ *   scheduleReminderEnabled boolean               오늘의 일정 안내 (한국 시간 오전 9시)
+ *   reminderEnabled boolean                       사용자 지정 시각에 학습 시작 안내
  *   reminderTime    'HH:MM' | 'HH:MM:SS' | null   user_settings.reminder_time (null이면 알림 시각 해제 → 발송 안 함)
  *   timezone        IANA 시간대, 1~50자            user_settings.timezone
- * 공식 응답 data: reminderEnabled, reminderTime('HH:MM:SS' | null), timezone, updatedAt
+ * 공식 응답 data: scheduleReminderEnabled(지원 시), reminderEnabled, reminderTime('HH:MM:SS' | null), timezone, updatedAt
  */
 const AppError = require('../../../common/errors/AppError');
 const f = require('../../../common/dto/fields');
 
-const UPDATE_FIELDS = ['reminderEnabled', 'reminderTime', 'timezone'];
+const UPDATE_FIELDS = ['scheduleReminderEnabled', 'reminderEnabled', 'reminderTime', 'timezone'];
 
 /** 호환 경로 요청: learningOn boolean 필수 */
 function parse(input) {
@@ -35,9 +36,10 @@ function parseUpdate(input) {
   const value = f.onlyKeys(f.object(input, 'body'), UPDATE_FIELDS, 'body');
   if (!Object.keys(value).length) throw AppError.validation('변경할 알림 설정 필드가 필요합니다.');
   const result = {};
-  if (value.reminderEnabled !== undefined) {
-    if (typeof value.reminderEnabled !== 'boolean') throw AppError.validation('reminderEnabled는 boolean이어야 합니다.');
-    result.reminderEnabled = value.reminderEnabled;
+  for (const key of ['scheduleReminderEnabled', 'reminderEnabled']) {
+    if (value[key] === undefined) continue;
+    if (typeof value[key] !== 'boolean') throw AppError.validation(`${key}는 boolean이어야 합니다.`);
+    result[key] = value[key];
   }
   if (value.reminderTime !== undefined) result.reminderTime = value.reminderTime === null ? null : normalizeTime(value.reminderTime);
   if (value.timezone !== undefined) {
@@ -48,9 +50,10 @@ function parseUpdate(input) {
 }
 
 /** 공식 응답 */
-function response(setting) {
-  // Match the DB defaults without constructing or persisting a replacement row.
+function response(setting, supportsSchedule = false) {
+  // 신규 회원은 조회 시 설정 행을 만들지 않고 기본값을 반환한다.
   return {
+    ...(supportsSchedule && { scheduleReminderEnabled: Boolean(setting?.scheduleReminderEnabled) }),
     reminderEnabled: Boolean(setting?.reminderEnabled),
     reminderTime: setting?.reminderTime ?? null,
     timezone: setting?.timezone ?? 'Asia/Seoul',
