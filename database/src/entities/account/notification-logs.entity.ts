@@ -21,7 +21,7 @@ export class NotificationLog {
   @JoinColumn({ name: 'user_id', foreignKeyConstraintName: 'notification_logs_user_id_fkey' })
   user?: User;
 
-  /** 알림 종류 (LEARNING_REMINDER) */
+  /** 알림 종류 (LEARNING_REMINDER 학습 시작, SCHEDULE_REMINDER 오전 일정 안내) */
   @Column({ name: 'notification_type', type: 'enum', enum: NotificationType, enumName: 'notification_type' })
   notificationType!: NotificationType;
 
