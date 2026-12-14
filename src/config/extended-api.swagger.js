@@ -49,6 +49,7 @@ const costumeSuccess = (description, data) => ({ description, content: { 'applic
 const notificationSettingsResponse = { description: '알림 설정', content: { 'application/json': { schema: { type: 'object', required: ['success', 'data'], properties: {
   success: { type: 'boolean' },
   data: { type: 'object', required: ['reminderEnabled', 'reminderTime', 'timezone', 'updatedAt'], properties: {
+    scheduleReminderEnabled: { type: 'boolean', default: false, description: '오늘의 학습 일정 안내. 미지원 버전에서는 생략' },
     reminderEnabled: { type: 'boolean' },
     reminderTime: { type: 'string', nullable: true, example: '20:00:00' },
     timezone: { type: 'string', example: 'Asia/Seoul' },
@@ -328,11 +329,12 @@ module.exports = {
       patch: { ...only(secure('알림 설정 변경', [], { required: true, content: { 'application/json': { schema: {
         type: 'object', additionalProperties: false, minProperties: 1,
         properties: {
-          reminderEnabled: { type: 'boolean' },
+          scheduleReminderEnabled: { type: 'boolean', description: '한국 시간 오전 9시 미완료 일정 안내. 시작 알림과 2시간 이내이면 시작 시각에 한 번만 발송' },
+          reminderEnabled: { type: 'boolean', description: '사용자가 정한 시각에 학습 시작 안내' },
           reminderTime: { type: 'string', nullable: true, pattern: '^([01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?$', description: 'HH:MM 또는 HH:MM:SS (사용자 시간대 기준). null이면 알림 시각 해제' },
           timezone: { type: 'string', minLength: 1, maxLength: 50, description: 'IANA 시간대 (예: Asia/Seoul)' },
         },
-      } } } }, { 200: notificationSettingsResponse }), [200, 401, 422, 503]), description: '보낸 필드만 바꾸고 나머지는 유지합니다. 최소 1개 필드가 필요합니다.' },
+      } } } }, { 200: notificationSettingsResponse }), [200, 401, 422, 503]), description: '보낸 필드만 바꾸고 나머지는 유지합니다. 최소 1개 필드가 필요합니다. 조회 응답에 scheduleReminderEnabled가 없으면 해당 필드는 보내지 않습니다. 미지원 시 해당 필드를 포함한 변경 요청은 503을 반환합니다.' },
     },
     '/api/v1/users/me': { patch: secure('사용자 프로필 변경', [], body({ nickname: { type: 'string', minLength: 1, maxLength: 30 } })) },
     '/api/v1/learning/progress/active': { get: secure('활성 학습 진행') },

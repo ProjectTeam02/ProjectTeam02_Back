@@ -7,6 +7,7 @@ const {
 const { AppDataSource } = require('../../config/database');
 const AppError = require('../../common/errors/AppError');
 const { collectWrongAnswer } = require('../reviews/reviewItem.repository');
+const { completeLearningPlans } = require('../calendar/plan-completion.repository');
 const attemptDto = require('./dto/attemptResponse.dto');
 const resultDto = require('./dto/quizResultResponse.dto');
 const submitDto = require('./dto/submitAnswerResponse.dto');
@@ -349,6 +350,8 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
             }
           }
           await attemptRepo.save(attempt);
+          // 보상 지급 여부와 무관하게 이번에 통과한 단계의 일정만 마감합니다.
+          if (passed) await completeLearningPlans(manager, userId, attemptId);
           if (!isCorrect) await collectWrongAnswer(manager, { userId, question: mapping.question, stageId: attempt.stageId });
           return submitDto.submitted({
             attemptId, questionId, choiceId, isCorrect, explanation: mapping.question.explanation,
