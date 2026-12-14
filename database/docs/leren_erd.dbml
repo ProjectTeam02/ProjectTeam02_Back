@@ -103,6 +103,7 @@ Enum account.device_platform {
 }
 Enum account.notification_type {
   LEARNING_REMINDER [note: 'E-1 학습 알림 (매일 설정 시각)']
+  SCHEDULE_REMINDER [note: '#226 오늘의 학습 일정 안내 (한국 시간 오전 9시)']
 }
 Enum account.notification_status {
   PENDING [note: '발송 전 먼저 기록 (중복 발송 방지)']
@@ -455,6 +456,7 @@ Table account.user_settings {
   user_id uuid [pk, ref: - account.users.user_id]
   goal_count smallint [note: 'rev.8 daily_goal_count → goal_count. 사용자가 정한 목표 횟수, null = 미설정 (목표 달성률 표시 안 함)']
   goal_period account.goal_period [not null, default: 'WEEKLY', note: 'rev.8 목표 기간 (현재 WEEKLY만)']
+  schedule_reminder_enabled boolean [not null, default: false, note: '#226 오전 9시 일정 안내 → API scheduleReminderEnabled']
   reminder_enabled boolean [not null, default: false, note: 'v2 study_reminder_enabled → API reminderEnabled']
   reminder_time time [note: 'v2 study_reminder_time → API reminderTime']
   timezone varchar(50) [not null, default: 'Asia/Seoul', note: 'v3 추가. IANA 이름 → API timezone']
