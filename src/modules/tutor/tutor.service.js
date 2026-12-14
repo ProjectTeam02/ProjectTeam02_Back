@@ -16,6 +16,7 @@ const messageDto = require('./dto/tutorResponse.dto');
 const aiRequestDto = require('./dto/aiInternalRequest.dto');
 const aiResponseDto = require('./dto/aiInternalResponse.dto');
 const { assertApprovedTutorSources } = require('./approvedSources');
+const { materialCatalog, tutorSources } = require('../learning/material-sources');
 const personalizedDto = require('./dto/aiPersonalizedContext.dto');
 const { assertKnownConcepts } = require('./conceptScope');
 const { personalizationProvider } = require('./personalization');
@@ -117,7 +118,10 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
     const byMessage = new Map();
     if (!messages.length) return byMessage;
     const sources = await repoFor(AiMessageSource, manager).findBy({ messageId: In(messages.map((item) => item.messageId)) });
-    for (const source of sources) byMessage.set(source.messageId, [...(byMessage.get(source.messageId) || []), source]);
+    const catalog = await materialCatalog(manager, sources.map(source => source.documentId));
+    for (const source of tutorSources(sources, catalog)) {
+      byMessage.set(source.messageId, [...(byMessage.get(source.messageId) || []), source]);
+    }
     return byMessage;
   }
 
@@ -264,13 +268,14 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
         // 프롬프트에 넣은 요약 ID는 답변 저장 트랜잭션 밖에서 미리 조회한다.
         // 트랜잭션 안에서 쿼리가 실패하면 PostgreSQL이 트랜잭션 전체를 중단해 답변까지 실패하므로, 실패 시 null로 기록한다.
         const summaryId = await promptSummaryId(conversation);
+        let publicSources;
         // (3) 한 트랜잭션: 답변·근거·요청 기록·대화방 시각 저장
         await dataSource.transaction(async (manager) => {
           await advisoryLock(manager, lockKey);
           const { usage } = answer;
           const result = await repoFor(AiRequest, manager).update(reservation, { status: 'SUCCEEDED', modelId: usage.modelId, embeddingModelId: usage.embeddingModelId, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, latencyMs: usage.latencyMs, cacheHit: usage.cacheHit, retrievalStrategy: usage.retrievalStrategy, estimatedCost: usage.estimatedCost == null ? null : String(usage.estimatedCost), currency: usage.currency, completedAt });
           if (result.affected !== 1) throw AppError.unavailable('튜터 요청이 이미 종료되었습니다.');
-          await assertApprovedTutorSources(manager, answer.sources);
+          publicSources = await assertApprovedTutorSources(manager, answer.sources);
           if (metadataEnabled) await recommendation.validate(manager, userId, aiRequest, answer);
           const messages = repoFor(AiMessage, manager);
           const answerPatch = { summaryId, content: answer.answer, rewrittenQuery: answer.rewrittenQuery || null, historyFromSeq: answer.historyFromSeq || null, groundingStatus: answer.groundingStatus || null, status: 'COMPLETED', completedAt,
@@ -286,7 +291,7 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
           await repoFor(AiConversation, manager).update({ conversationId: conversation.conversationId }, { updatedAt: completedAt });
         });
         await refreshSummary(conversation.conversationId, requestId);
-        return messageDto.sendResult({ userMessage, assistantMessage, assistantSources: answer.sources, reserved: quotaResult, dailyLimit: env.aiDailyLimit, metadataEnabled });
+        return messageDto.sendResult({ userMessage, assistantMessage, assistantSources: publicSources, reserved: quotaResult, dailyLimit: env.aiDailyLimit, metadataEnabled });
       } catch (error) {
         // (4) 실패: 두 메시지 FAILED, 요청 기록 FAILED (실패 요청은 일일 한도에서 빠진다)
         const errorCode = error.code || 'AI_UNAVAILABLE';

@@ -8,6 +8,7 @@ const AppError = require('../../common/errors/AppError');
 const schema = require('./history.schema');
 const repository = require('./history.repository');
 const dto = require('./dto/historyResponse.dto');
+const { questionSources } = require('./material-sources');
 
 module.exports = function service(dataSource = AppDataSource) {
   return {
@@ -33,7 +34,8 @@ module.exports = function service(dataSource = AppDataSource) {
         // Check ownership before querying submissions or answer/explanation relations.
         if (!attempt) throw AppError.notFound('학습 이력을 찾을 수 없습니다.');
         const rows = await repo.detailsFor(attempt.attemptId);
-        return { ...dto.summary(attempt, rows), submissions: rows.map(dto.submission) };
+        const references = await questionSources(manager, rows.map(row => row.question));
+        return { ...dto.summary(attempt, rows), submissions: rows.map(row => dto.submission(row, references(row.question))) };
       });
     },
   };

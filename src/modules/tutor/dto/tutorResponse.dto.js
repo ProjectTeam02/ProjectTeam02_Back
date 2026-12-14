@@ -21,6 +21,7 @@
  * source
  *   rank         number  1부터
  *   documentId   string
+ *   documentVersion  string  내용·이용 승인과 인용 버전이 모두 일치하는 경우에만 포함
  *   title        string | null  (ai_message_sources.title_snapshot)
  *   conceptCode  string | null
  *
@@ -35,6 +36,7 @@ function source(entity) {
   return {
     rank: entity.rank,
     documentId: entity.documentId,
+    ...(entity.documentVersion && { documentVersion: entity.documentVersion }),
     title: entity.titleSnapshot ?? null,
     conceptCode: entity.conceptCode ?? null,
   };
