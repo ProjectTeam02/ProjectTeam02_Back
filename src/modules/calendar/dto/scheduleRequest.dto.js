@@ -15,6 +15,14 @@ function uuid(value, name) {
   return value.toLowerCase();
 }
 
+// 기존 앱은 헤더가 없다. 키를 보낸 경우에만 UUID v4 한 개를 허용한다.
+function creationKey(value) {
+  if (value === undefined) return null;
+  const key = uuid(value, 'Idempotency-Key');
+  if (key[14] !== '4') throw AppError.validation('Idempotency-Key는 UUID v4여야 합니다.');
+  return key;
+}
+
 function dateOnly(value, name = 'scheduledDate') {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     throw AppError.validation(`${name}는 YYYY-MM-DD 날짜여야 합니다.`);
@@ -63,4 +71,4 @@ function parse(body, partial = false) {
   return result;
 }
 
-module.exports = { parse, uuid, dateOnly };
+module.exports = { parse, uuid, dateOnly, creationKey };

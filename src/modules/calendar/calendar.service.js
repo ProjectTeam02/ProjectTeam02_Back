@@ -3,6 +3,7 @@
  * 백엔드 작업: 유스케이스 흐름과 정책을 조합
  * 주의: DB 접근은 Repository, 외부 통신은 Client 사용
  */
+const { createHash } = require('node:crypto');
 const { Topic, Stage, Concept, StageConcept } = require('@leren/database');
 const { AppDataSource } = require('../../config/database');
 const AppError = require('../../common/errors/AppError');
@@ -37,11 +38,28 @@ async function resolveTopic(manager, values) {
 module.exports = function service(dataSource = AppDataSource) {
   return {
     ...require('./calendar-read.service')(dataSource),
-    async create(userId, input) {
+    async create(userId, input, idempotencyKey) {
       const values = request.parse(input);
+      const createKey = request.creationKey(idempotencyKey);
+      // 키 순서·기본 유형·목표 앞뒤 공백·생략된 선택 대상을 정규화한 뒤 최초 요청을 기록한다.
+      const fingerprint = createKey && createHash('sha256').update(JSON.stringify([
+        values.scheduledDate, values.topicId ?? null, values.stageId ?? null, values.conceptId ?? null,
+        values.planType, values.goal,
+      ])).digest('hex');
       return dataSource.transaction(async manager => {
+        const schedules = repository(manager);
+        if (createKey) {
+          const previous = await schedules.lockAndFindCreation(userId, createKey);
+          if (previous) {
+            if (previous.deletedAt) throw AppError.conflict('이미 삭제한 일정입니다. 새 일정으로 등록해 주세요.');
+            if (previous.createHash !== fingerprint) throw AppError.conflict('Idempotency-Key가 다른 일정 등록에 사용되었습니다.');
+            // 재전송이 그 사이 이뤄진 수정과 완료 처리를 덮어쓰지 않도록 현재 상태를 돌려준다.
+            return response(previous, await resolveTopic(manager, previous));
+          }
+        }
         const topic = await resolveTopic(manager, values);
-        const plan = await repository(manager).create({
+        const plan = await schedules.create({
+          createKey, createHash: fingerprint,
           userId, scheduledDate: values.scheduledDate, title: values.goal, planType: values.planType,
           stageId: values.stageId ?? null, conceptId: values.conceptId ?? null,
           status: 'PLANNED', completedAt: null, deletedAt: null,

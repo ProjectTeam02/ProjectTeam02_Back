@@ -1032,6 +1032,8 @@ Table review.review_submissions {
 Table review.study_plans {
   plan_id uuid [pk, default: `gen_random_uuid()`, note: 'v2 learning_schedules.schedule_id → API planId']
   user_id uuid [not null, ref: > account.users.user_id]
+  create_key uuid [note: '일정 생성 Idempotency-Key. 소프트 삭제 후에도 유지']
+  create_hash varchar(64) [note: '최초 생성 요청의 정규화 SHA-256']
   scheduled_date date [not null, note: 'v2 target_date → API scheduledDate']
   stage_id uuid [ref: > content.stages.stage_id, note: 'v3 null 허용 (API stageId?)']
   concept_id uuid [ref: > content.concepts.concept_id, note: 'v3 추가 (API conceptId?)']
@@ -1044,8 +1046,10 @@ Table review.study_plans {
   deleted_at timestamptz [note: '소프트 삭제. 실제 학습 기록(attempts)은 별도 보존']
   indexes {
     (user_id, scheduled_date)
+    (user_id, create_key) [unique, name: 'uq_study_plans_user_create_key', note: 'WHERE create_key IS NOT NULL']
   }
   checks {
+    `(create_key IS NULL) = (create_hash IS NULL)` [name: 'chk_study_plans_create_key_hash']
     `char_length(title) BETWEEN 1 AND 30` [name: 'chk_study_plans_title']
   }
   Note: 'v2 learning_schedules'

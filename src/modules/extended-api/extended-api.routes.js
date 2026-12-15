@@ -108,8 +108,8 @@ function studyPlanBody(body) {
   return { ...rest, goal: title };
 }
 
-async function planCreate(userId, body) {
-  return calendarService.create(userId, studyPlanBody(body));
+async function planCreate(userId, body, idempotencyKey) {
+  return calendarService.create(userId, studyPlanBody(body), idempotencyKey);
 }
 
 async function planUpdate(userId, planId, body) {
@@ -500,7 +500,7 @@ function routes() {
   router.post('/boss-attempts/:attemptId/answers', auth, validate(quizSchema.newAnswer), asyncHandler(async (req, res) => data(res, await quizContractService.bossSubmit(req.user.sub, req.body.questionId, { ...req.body, attemptId: req.params.attemptId }), 201)));
 
   // Study plan aliases for the public API contract.
-  router.post('/study-plans', auth, asyncHandler(async (req, res) => data(res, await planCreate(req.user.sub, req.body), 201)));
+  router.post('/study-plans', auth, asyncHandler(async (req, res) => data(res, await planCreate(req.user.sub, req.body, req.get('Idempotency-Key')), 201)));
   router.patch('/study-plans/:planId', auth, asyncHandler(async (req, res) => data(res, await planUpdate(req.user.sub, req.params.planId, req.body))));
   router.delete('/study-plans/:planId', auth, asyncHandler(async (req, res) => data(res, await calendarService.remove(req.user.sub, id(req.params.planId, 'planId')))));
 

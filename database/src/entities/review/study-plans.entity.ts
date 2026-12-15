@@ -7,6 +7,8 @@ import { User } from '../account/users.entity';
 
 /** 학습 일정 (소프트 삭제). */
 @Index('study_plans_user_id_scheduled_date_idx', ['userId', 'scheduledDate'])
+@Index('uq_study_plans_user_create_key', ['userId', 'createKey'], { unique: true, where: '"create_key" IS NOT NULL' })
+@Check('chk_study_plans_create_key_hash', '(create_key IS NULL) = (create_hash IS NULL)')
 @Check('chk_study_plans_title', `(char_length((title)::text) >= 1) AND (char_length((title)::text) <= 30)`)
 @Entity({ name: 'study_plans', schema: 'review' })
 export class StudyPlan {
@@ -22,6 +24,14 @@ export class StudyPlan {
   @ManyToOne(() => User, { nullable: false })
   @JoinColumn({ name: 'user_id', foreignKeyConstraintName: 'study_plans_user_id_fkey' })
   user?: User;
+
+  /** 같은 사용자의 생성 재시도만 구분한다. 키 없는 기존 요청에서는 둘 다 null이다. */
+  @Column({ name: 'create_key', type: 'uuid', nullable: true })
+  createKey!: string | null;
+
+  /** 변경·삭제 이후에도 최초 생성 요청과 대조할 정규화 본문의 SHA-256. */
+  @Column({ name: 'create_hash', type: 'varchar', length: 64, nullable: true })
+  createHash!: string | null;
 
   /** 예정 날짜. API scheduledDate */
   @Column({ name: 'scheduled_date', type: 'date' })
