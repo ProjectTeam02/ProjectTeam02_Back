@@ -10,6 +10,7 @@ function result(value) {
   return {
     isCorrect: Boolean(value?.isCorrect),
     explanation: value?.explanation ?? null,
+    ...(value?.sources && { sources: value.sources }),
     ...(value?.duplicate === true ? { duplicate: true } : {}),
   };
 }

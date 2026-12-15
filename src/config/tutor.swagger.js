@@ -56,6 +56,7 @@ const schemas = {
     type: 'object', required: ['rank', 'documentId'],
     properties: {
       rank: { type: 'integer', minimum: 1 }, documentId: { type: 'string' },
+      documentVersion: { type: 'string', description: '승인된 현재 버전과 인용 시점의 버전이 일치하는 경우만 제공. GROUNDED 답변에만 열람 안내' },
       title: { type: 'string', nullable: true }, conceptCode: { type: 'string', nullable: true },
     },
   },

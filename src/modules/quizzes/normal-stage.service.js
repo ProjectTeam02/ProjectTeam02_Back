@@ -12,6 +12,7 @@ const attemptDto = require('./dto/attemptResponse.dto');
 const resultDto = require('./dto/quizResultResponse.dto');
 const submitDto = require('./dto/submitAnswerResponse.dto');
 const historyDto = require('../learning/dto/historyResponse.dto');
+const { gradedReferences, questionSources } = require('../learning/material-sources');
 const bossQuestions = require('./boss-question.repository');
 const bossCombat = require('./boss-combat');
 
@@ -229,7 +230,8 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
           order: { sequenceNo: 'ASC', submissionId: 'ASC' },
         });
         const progress = await repository(manager, UserStageProgress).findOneBy({ userId, stageId: attempt.stageId });
-        const answers = submissions.map(historyDto.submission);
+        const references = await questionSources(manager, submissions.map(row => row.question));
+        const answers = submissions.map(row => historyDto.submission(row, references(row.question)));
         return {
           ...resultDto.result(attempt),
           passed: attempt.status === 'PASSED',
@@ -285,6 +287,7 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
               return submitDto.submitted({
                 attemptId, questionId: priorKey.questionId, choiceId: priorKey.choiceId, isCorrect: priorKey.isCorrect,
                 explanation: question?.question?.explanation,
+                references: await gradedReferences(manager, question?.question),
                 gradedChoices,
                 hpBefore: priorKey.hpBefore, hpAfter: priorKey.hpAfter,
                 submittedCount: priorKey.sequenceNo, correctCount, status,
@@ -355,6 +358,7 @@ module.exports = function normalStageService(dataSource = AppDataSource) {
           if (!isCorrect) await collectWrongAnswer(manager, { userId, question: mapping.question, stageId: attempt.stageId });
           return submitDto.submitted({
             attemptId, questionId, choiceId, isCorrect, explanation: mapping.question.explanation,
+            references: await gradedReferences(manager, mapping.question),
             gradedChoices,
             hpBefore, hpAfter, submittedCount, correctCount, status,
             endReason: attempt.endReason, rewardGranted: attempt.rewardGranted,

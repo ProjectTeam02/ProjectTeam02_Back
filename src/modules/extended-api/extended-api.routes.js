@@ -28,6 +28,7 @@ const progressRequestDto = require('../learning/dto/readingProgressRequest.dto')
 const progressResponseDto = require('../learning/dto/learningProgressResponse.dto');
 const reviewSubmitDto = require('../reviews/dto/reviewSubmitRequest.dto');
 const reviewResultDto = require('../reviews/dto/reviewResultResponse.dto');
+const { questionSources } = require('../learning/material-sources');
 const bookmarkResponseDto = require('../reviews/dto/bookmarkResponse.dto');
 const reviewItems = require('../reviews/reviewItem.repository');
 const reviewReserve = require('../reviews/reviewReserve.repository');
@@ -156,6 +157,10 @@ async function inspectReviewAttempt(manager, attempt) {
     }
     slots.push({ ...row, displayedChoices });
   }
+  // 복습 재개·재조회에도 채점을 마친 슬롯만 모아 한 번에 확인한다.
+  const answered = slots.filter(row => row.submittedAt);
+  const references = await questionSources(manager, answered.map(row => row.question));
+  for (const slot of answered) slot.references = references(slot.question);
   return { slots };
 }
 
@@ -388,9 +393,14 @@ async function answerReview(userId, reviewAttemptId, input) {
     if (!submission.displayedChoiceOrder.includes(choiceId)) {
       throw AppError.validation('해당 복습 슬롯의 선택지가 아닙니다.');
     }
-    if (submission.submittedAt) {
-      return { ...(await reviewAttemptResponse(manager, attempt)), result: { isCorrect: Boolean(submission.isCorrect), explanation: question?.explanation || null, duplicate: true } };
-    }
+    // 중복 제출도 현재 요청한 슬롯과 같은 출처를 돌려준다.
+    const withResult = async duplicate => {
+      const response = await reviewAttemptResponse(manager, attempt);
+      const answer = response.answers.find(slot => slot.submissionId === submissionId);
+      return { ...response, result: { isCorrect: Boolean(submission.isCorrect),
+        explanation: question.explanation || null, sources: answer?.sources ?? [], duplicate } };
+    };
+    if (submission.submittedAt) return withResult(true);
     if (attempt.status !== 'IN_PROGRESS') throw AppError.conflict('종료된 복습 응시에는 제출할 수 없습니다.');
     if (!reserve && !(await reviewItems.submissionHistory(manager, userId, [questionId])).has(questionId)) {
       throw AppError.notFound('복습 자격이 있는 문항을 찾을 수 없습니다.');
@@ -417,7 +427,7 @@ async function answerReview(userId, reviewAttemptId, input) {
         { status: 'COMPLETED', completedAt: attempt.completedAt },
       );
     }
-    return { ...(await reviewAttemptResponse(manager, attempt)), result: { isCorrect: Boolean(choice.isCorrect), explanation: question?.explanation || null } };
+    return withResult(false);
   });
 }
 

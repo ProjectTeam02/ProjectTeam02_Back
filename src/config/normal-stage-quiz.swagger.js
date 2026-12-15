@@ -1,3 +1,4 @@
+const { referenceFields } = require('./learning-materials.swagger');
 const bearer = [{ bearerAuth: [] }];
 const error = { description: '오류 응답', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } };
 const uuid = { type: 'string', format: 'uuid' };
@@ -52,6 +53,7 @@ const answer = {
   properties: {
     attemptId: uuid, quizId: uuid, choiceId: uuid, isCorrect: { type: 'boolean' }, score: { type: 'integer' },
     explanation: { type: 'string', nullable: true }, hpBefore: count, hpAfter: count,
+    ...referenceFields,
     submittedCount: count, correctCount: count,
     status: { type: 'string', enum: ['IN_PROGRESS', 'PASSED', 'FAILED'] },
     endReason: { type: 'string', nullable: true, enum: ['MONSTER_DEFEATED', 'QUESTIONS_EXHAUSTED', null] },

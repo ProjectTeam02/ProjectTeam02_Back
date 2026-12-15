@@ -36,7 +36,7 @@ function choiceFeedbacks(choices) {
 }
 
 function submitted({
-  attemptId, questionId, choiceId, isCorrect, explanation, gradedChoices, hpBefore, hpAfter,
+  attemptId, questionId, choiceId, isCorrect, explanation, references, gradedChoices, hpBefore, hpAfter,
   submittedCount, correctCount, status, endReason, rewardGranted, duplicate = false, currentQuestion, bossCombat,
 }) {
   return {
@@ -46,6 +46,7 @@ function submitted({
     isCorrect: Boolean(isCorrect),
     score: isCorrect ? 100 : 0,
     explanation: explanation ?? null,
+    ...references,
     ...(gradedChoices !== undefined ? { choiceFeedbacks: choiceFeedbacks(gradedChoices) } : {}),
     hpBefore,
     hpAfter,
