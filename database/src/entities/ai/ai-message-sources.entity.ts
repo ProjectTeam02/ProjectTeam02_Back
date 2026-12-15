@@ -29,6 +29,10 @@ export class AiMessageSource {
   @Column({ name: 'document_version', type: 'varchar', length: 100, nullable: true })
   documentVersion!: string | null;
 
+  /** 인용 당시 문서 내 근거 위치. 이전 응답이나 문서 단위 인용은 null. */
+  @Column({ name: 'paragraph_ids', type: 'text', array: true, nullable: true })
+  paragraphIds!: string[] | null;
+
   /** 청크 ID (논리 참조: ai 스키마 청크, AI 응답 chunkId — 항상 있음) */
   @Column({ name: 'chunk_id', type: 'varchar', length: 255 })
   chunkId!: string;

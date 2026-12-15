@@ -8,6 +8,8 @@ import { ReviewItem } from './review-items.entity';
 /** 복습 문항별 답안. */
 @Index('review_submissions_review_attempt_id_review_item_id_idx', ['reviewAttemptId', 'reviewItemId'], { unique: true })
 @Index('review_submissions_review_attempt_id_sequence_no_idx', ['reviewAttemptId', 'sequenceNo'], { unique: true })
+/** 문항별 복습 제출 조회 (튜터 재평가 후보의 NOT EXISTS, 1795700000000-ReviewSubmissionQuestionIndex) */
+@Index('review_submissions_question_id_review_attempt_id_idx', ['questionId', 'reviewAttemptId'])
 @Entity({ name: 'review_submissions', schema: 'review' })
 export class ReviewSubmission {
   /** 답안 ID = API submissionId. 복습 시작 시 서버가 문항별로 미리 발급 */

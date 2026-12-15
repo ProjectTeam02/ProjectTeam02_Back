@@ -1022,6 +1022,7 @@ Table review.review_submissions {
   indexes {
     (review_attempt_id, review_item_id) [unique]
     (review_attempt_id, sequence_no) [unique]
+    (question_id, review_attempt_id) [note: '문항별 복습 제출 조회 (튜터 재평가 후보)']
   }
 }
 
@@ -1031,6 +1032,8 @@ Table review.review_submissions {
 Table review.study_plans {
   plan_id uuid [pk, default: `gen_random_uuid()`, note: 'v2 learning_schedules.schedule_id → API planId']
   user_id uuid [not null, ref: > account.users.user_id]
+  create_key uuid [note: '일정 생성 Idempotency-Key. 소프트 삭제 후에도 유지']
+  create_hash varchar(64) [note: '최초 생성 요청의 정규화 SHA-256']
   scheduled_date date [not null, note: 'v2 target_date → API scheduledDate']
   stage_id uuid [ref: > content.stages.stage_id, note: 'v3 null 허용 (API stageId?)']
   concept_id uuid [ref: > content.concepts.concept_id, note: 'v3 추가 (API conceptId?)']
@@ -1043,8 +1046,10 @@ Table review.study_plans {
   deleted_at timestamptz [note: '소프트 삭제. 실제 학습 기록(attempts)은 별도 보존']
   indexes {
     (user_id, scheduled_date)
+    (user_id, create_key) [unique, name: 'uq_study_plans_user_create_key', note: 'WHERE create_key IS NOT NULL']
   }
   checks {
+    `(create_key IS NULL) = (create_hash IS NULL)` [name: 'chk_study_plans_create_key_hash']
     `char_length(title) BETWEEN 1 AND 30` [name: 'chk_study_plans_title']
   }
   Note: 'v2 learning_schedules'
@@ -1130,6 +1135,7 @@ Table tutor.ai_message_sources {
   message_id uuid [not null, ref: > tutor.ai_messages.message_id]
   document_id varchar(255) [not null, note: '논리 참조: ai.rag_documents.document_id (AI 응답 documentId, 예: bok800-154). rev.7 100→255']
   document_version varchar(100) [note: 'rev.6 integer NOT NULL → 문자열·null 허용 (AI 응답 documentVersion, 예: 2026). rev.7 50→100']
+  paragraph_ids text[] [note: '답변 생성 시 해당 문서 버전에서 인용한 문장 ID. 위치 미확인 시 null']
   chunk_id varchar(255) [not null, note: 'rev.6 필수. 논리 참조: ai.rag_document_chunks.chunk_id (AI 응답 chunkId). rev.7 100→255']
   title_snapshot varchar(500) [note: 'rev.7 255→500 (ai.rag_documents.title과 같음)']
   concept_code varchar(30) [note: '논리 참조: content.concepts.concept_code']

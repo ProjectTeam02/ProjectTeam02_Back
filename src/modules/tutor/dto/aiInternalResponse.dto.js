@@ -18,6 +18,7 @@
  */
 const AppError = require('../../../common/errors/AppError');
 const metadataDto = require('./tutorMetadata.dto');
+const paragraphIds = require('./paragraphIds');
 
 const SOURCE_LIMITS = Object.freeze({ documentId: 255, documentVersion: 100, chunkId: 255, titleSnapshot: 500, conceptCode: 30 });
 const USAGE_LIMITS = Object.freeze({ modelId: 100, embeddingModelId: 100, retrievalStrategy: 50 });
@@ -54,10 +55,12 @@ function number(value, field, { min = 0, max = Infinity } = {}) {
   return value;
 }
 
-function source(item, index) {
+function source(item, index, grounded) {
   const field = name => `sources[${index}].${name}`;
   if (!item || typeof item !== 'object') throw invalid(`sources[${index}]`);
+  const ids = grounded && item.documentVersion && paragraphIds(item.paragraphIds);
   return {
+    ...(ids && { paragraphIds: ids }),
     documentId: text(item.documentId, field('documentId'), SOURCE_LIMITS.documentId, { required: true }),
     documentVersion: text(item.documentVersion, field('documentVersion'), SOURCE_LIMITS.documentVersion),
     chunkId: text(item.chunkId, field('chunkId'), SOURCE_LIMITS.chunkId, { required: true }),
@@ -91,7 +94,7 @@ function parse(body, expectedRequestId, metadataEnabled = false) {
   if (body.requestId !== expectedRequestId) throw invalid('requestId');
   if (!GROUNDING.includes(body.groundingStatus)) throw invalid('groundingStatus');
   if (body.sources !== undefined && !Array.isArray(body.sources)) throw invalid('sources');
-  const sources = (body.sources || []).map(source);
+  const sources = (body.sources || []).map((item, index) => source(item, index, body.groundingStatus === 'GROUNDED'));
   if (new Set(sources.map(item => item.rank)).size !== sources.length) throw invalid('sources.rank');
   // Validate every entry first. Retaining one row per document and chunk keeps every document subject to approval.
   const seenSources = new Set();

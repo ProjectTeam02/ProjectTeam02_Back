@@ -22,10 +22,13 @@ function requiredString(value, name, max) {
   return value.trim();
 }
 
-/** 이메일: 앞뒤 공백 제거 + 소문자. checkFormat=false는 로그인처럼 형식을 노출하지 않을 때 사용 */
+// 가입과 비밀번호 재설정은 앱과 같이 @ 하나와 점으로 구분된 빈칸 없는 도메인을 요구한다.
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
+
+/** 로그인은 기존 계정의 인증을 유지하기 위해 checkFormat=false로 정규화만 한다. */
 function email(value, { checkFormat = true } = {}) {
   const normalized = requiredString(value, 'email', LIMITS.email).toLowerCase();
-  if (checkFormat && !/^\S+@\S+\.\S+$/.test(normalized)) throw AppError.validation('email 형식이 올바르지 않습니다.');
+  if (checkFormat && !EMAIL_PATTERN.test(normalized)) throw AppError.validation('email 형식이 올바르지 않습니다.');
   return normalized;
 }
 

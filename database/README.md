@@ -44,6 +44,13 @@ await users.findOneBy({ email });
 - 제약 이름이 고정되어 있어 중복 오류를 `err.driverError.constraint`로 구분할 수 있습니다 (예: `coin_ledger_request_id_key` = 같은 구매 requestId).
 - 서버가 `require('@leren/database')`를 하려면 먼저 빌드되어 있어야 합니다. 루트의 `npm run dev`·`npm start`는 `db:build`를 자동으로 먼저 실행합니다.
 
+### 튜터 참고 자료의 문장 위치
+
+마이그레이션 `1796300000000-TutorSourceParagraphs`는 `tutor.ai_message_sources.paragraph_ids`에
+검수본의 문장 ID만 저장한다. 이전 답변에는 위치를 채우지 않는다. AI 응답에 위치가 없거나
+목록 전체가 유효하지 않으면 NULL을 저장한다. 배포 시 서버 교체 전에 기존 migrate 단계를 실행한다.
+되돌리면 이 열의 위치만 사라지고 기존 답변과 출처는 남는다.
+
 ## 명령어 (레포 루트에서 실행)
 
 | 명령 | 하는 일 | 계정 |
@@ -127,9 +134,11 @@ AI 서버 설정: `DATABASE_URL`은 `ai_user` 계정, `VECTOR_STORE_SCHEMA=ai` (
 | #139 | `SharedCostumeOutfit` | 코스튬 분류를 공용 한벌옷 `OUTFIT` 하나로 통일, 사용자당 장착 1벌. 두 번째 장착 행은 `legacy_equipped_costumes`에 보관 |
 | — | `ClassDefaultCostume` | 직업 기본 한벌옷: `character_classes.default_item_id`(필수, FK) 추가, 기본 한벌옷 3개(`WARRIOR/MAGE/ARCHER_DEFAULT_OUTFIT`, 판매 안 함) 생성, 기존 사용자 지급·빈 장착 채움, `costumes.is_default` 삭제 |
 | — | `DropUnusedTables` | 미사용 빈 테이블 6개 삭제 (2026-12-13 운영 사용 통계·코드 참조 확인): `legacy_equipped_costumes`(#139 보관함), `glossary_terms`·`concept_terms`(용어), `badges`·`user_badges`(배지), `ai_user_memories`(장기 메모리) + Enum `ai_memory_type`·`ai_memory_status`. 행이 하나라도 있으면 삭제하지 않고 중단. down은 같은 구조의 빈 테이블을 다시 만듦 |
+| — | `StudyPlanCreateKey` | `review.study_plans`에 선택적 `create_key`·`create_hash`와 사용자별 부분 유니크 인덱스를 추가한다. 기존 행은 두 값 모두 NULL이다. |
 
 ## 서비스 코드에서 지킬 규칙 (DB 제약으로 강제 불가)
 
+- 일정 생성 API를 배포하기 전에 `npm run db:migrate`를 실행한다. 같은 일정의 재전송에는 같은 UUID v4를 `Idempotency-Key`로 보내고, 같은 내용이라도 새 등록이면 다른 키를 보낸다. 수정·소프트 삭제 시 생성 키와 최초 요청 해시는 유지한다. 앱을 되돌릴 때도 키를 보존하려면 열을 유지한다.
 - `user_growth`·`user_wallets`, `review_items.wrong_count`·`last_answer_result`는 원장·제출 기록과 **같은 트랜잭션**에서만 갱신
 - 직업 선택(온보딩)·직업 변경: 같은 트랜잭션에서 그 직업의 `default_item_id`를 `user_costumes`(DEFAULT)에 지급(이미 있으면 무시) → `user_equipped_costumes`가 비어 있을 때만 장착 (이미 장착한 옷은 유지)
 - 장착: `upsert({ userId, category, itemId }, ['userId', 'category'])` → 이전에 장착한 한벌옷 자동 교체 (사용자당 1행)

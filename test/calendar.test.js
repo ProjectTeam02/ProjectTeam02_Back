@@ -50,7 +50,8 @@ function database() {
       return { affected };
     },
   });
-  const manager = { getRepository };
+  // 트랜잭션 잠금 자체의 동시성은 별도의 실제 PostgreSQL 통합 검사에서 확인한다.
+  const manager = { getRepository, query: async sql => assert.match(sql, /pg_advisory_xact_lock/) };
   return {
     manager, writes, queries, rows: entity => tables.get(entity),
     transaction: async callback => {
@@ -85,9 +86,9 @@ test.afterEach(async () => {
 });
 
 const input = overrides => ({ scheduledDate: '2026-11-02', topicId: ids.topic, stageId: ids.stage, planType: 'NEW_LEARNING', goal: '금리 개념 이해하기', ...overrides });
-async function request(method, path = '', body, token = ownerToken) {
+async function request(method, path = '', body, token = ownerToken, extraHeaders = {}) {
   const response = await fetch(`${base}/api/v1/calendar/plans${path}`, {
-    method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...extraHeaders },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   return { status: response.status, body: await response.json() };
@@ -234,13 +235,64 @@ test('topicId and planType are optional: topic comes from Stage/Concept and plan
   assert.equal(db.rows(StudyPlan).length, 2);
 });
 
-async function studyPlans(method, path = '', body) {
+async function studyPlans(method, path = '', body, extraHeaders = {}) {
   const response = await fetch(`${base}/api/v1/study-plans${path}`, {
-    method, headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+    method, headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}`, ...extraHeaders },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   return { status: response.status, body: await response.json() };
 }
+
+const postWithKey = (key, changes = {}, token = ownerToken) =>
+  request('POST', '', input(changes), token, { 'Idempotency-Key': key });
+
+test('같은 생성 키의 재전송은 기본값·공백·호환 경로를 정규화하고 최초 일정 하나를 반환한다', async () => {
+  const key = crypto.randomUUID();
+  const first = await postWithKey(key, { planType: undefined });
+  assert.equal(first.status, 201);
+  const { goal, ...fields } = input();
+  const retry = await studyPlans('POST', '', { title: '  ' + goal, ...fields, conceptId: null }, { 'Idempotency-Key': key.toUpperCase() });
+  assert.deepEqual(retry, first);
+  assert.equal(db.writes.length, 1);
+  assert.ok(!('createKey' in first.body.data) && !('createHash' in first.body.data));
+});
+
+test('같은 키로 원문을 바꾸면 409, 수정을 마친 일정은 다시 등록하지 않고 최신 상태를 반환한다', async () => {
+  const key = crypto.randomUUID();
+  const first = await postWithKey(key);
+  const path = '/' + first.body.data.planId;
+  const patch = await request('PATCH', path, { goal: '바꾼 목표', stageId: ids.stage2 });
+  assert.equal(patch.status, 200);
+  assert.deepEqual((await postWithKey(key)).body, patch.body);
+  for (const changes of [
+    { scheduledDate: '2026-11-03' }, { goal: '바꾼 목표' }, { planType: 'REVIEW' },
+    { stageId: ids.stage2 }, { conceptId: ids.concept }, { topicId: ids.topic2 },
+  ]) assert.equal((await postWithKey(key, changes)).status, 409);
+  assert.equal((await request('DELETE', path)).status, 200);
+  assert.equal((await postWithKey(key)).status, 409);
+  assert.equal(db.rows(StudyPlan).length, 1);
+  assert.ok(db.rows(StudyPlan)[0].deletedAt);
+});
+
+test('키가 없거나 사용자 또는 키가 다르면 같은 내용의 새 일정을 등록할 수 있다', async () => {
+  const key = crypto.randomUUID();
+  const results = [
+    await postWithKey(key), await postWithKey(key, {}, otherToken), await postWithKey(crypto.randomUUID()),
+    await request('POST', '', input()), await request('POST', '', input()),
+  ];
+  assert.ok(results.every(result => result.status === 201));
+  assert.equal(new Set(results.map(result => result.body.data.planId)).size, 5);
+});
+
+test('잘못된 생성 키와 저장 전 검증에 실패한 요청은 일정이나 키를 남기지 않는다', async () => {
+  const key = crypto.randomUUID();
+  for (const invalid of ['', 'not-a-uuid', key.slice(0, 14) + '1' + key.slice(15), key + ',' + key]) {
+    assert.equal((await postWithKey(invalid)).status, 422);
+  }
+  assert.equal((await postWithKey(key, { stageId: crypto.randomUUID() })).status, 422);
+  assert.equal(db.rows(StudyPlan).length, 0);
+  assert.equal((await postWithKey(key)).status, 201);
+});
 
 test('/study-plans compatibility path accepts title as the goal and follows the same rules', async () => {
   const created = await studyPlans('POST', '', { scheduledDate: '2026-11-20', title: '  물가 복습  ', stageId: ids.stage });
@@ -322,6 +374,8 @@ test('Swagger contains only the three new mutations and matches goal/topic respo
     assert.ok(operation.responses[503]);
   }
   assert.ok(collection.post.responses[201]);
+  assert.ok(collection.post.responses[409]);
+  assert.ok(collection.post.parameters.some(p => p.in === 'header' && p.name === 'Idempotency-Key' && !p.required));
   assert.ok(item.patch.responses[200]);
   assert.ok(item.delete.responses[200]);
   assert.equal(spec.components.schemas.ScheduleCreateRequest.additionalProperties, false);

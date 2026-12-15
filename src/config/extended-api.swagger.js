@@ -365,7 +365,10 @@ module.exports = {
     }), { 201: costumeSuccess('구매 결과', costumeObject({ purchaseId: costumeId, itemId: costumeId,
       coinBalance: { type: 'integer', minimum: 0 }, duplicate: { type: 'boolean' },
     }, ['purchaseId', 'itemId', 'coinBalance'])) }), [201, 401, 403, 404, 409, 422, 503]) },
-    '/api/v1/study-plans': { post: { ...secure('학습 일정 생성 (호환 경로)', [], studyPlanBody(['scheduledDate', 'title'])), deprecated: true, description: '앱은 /api/v1/calendar/plans를 사용합니다. 이 경로는 목표를 title로 받아 같은 규칙으로 저장하며, 응답 필드는 goal입니다.' } },
+    '/api/v1/study-plans': { post: {
+      ...secure('학습 일정 생성 (호환 경로)', require('./calendar.swagger').paths['/api/v1/calendar/plans'].post.parameters, studyPlanBody(['scheduledDate', 'title'])),
+      deprecated: true, description: '앱은 /api/v1/calendar/plans를 사용합니다. 이 경로는 목표를 title로 받아 같은 등록 키와 규칙을 적용하며, 응답 필드는 goal입니다.',
+    } },
     '/api/v1/study-plans/{planId}': {
       patch: { ...secure('학습 일정 변경 (호환 경로)', [uuid('planId')], studyPlanBody([])), deprecated: true, description: '앱은 /api/v1/calendar/plans/{planId}를 사용합니다. 보내지 않은 필드는 유지합니다.' },
       delete: { ...secure('학습 일정 삭제 (호환 경로)', [uuid('planId')]), deprecated: true },

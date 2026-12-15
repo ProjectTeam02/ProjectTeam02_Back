@@ -223,6 +223,36 @@ test('calendar and learning history against isolated PostgreSQL', { skip: !confi
   const submit = (id, index, correct) => quizRequest('POST', `/quizzes/${answers[index].questionId}/submit`,
     { attemptId: id, choiceId: (correct ? answers[index].correct : answers[index].wrong).choiceId });
 
+  await t.test('동시 등록 8회와 응답 유실 재시도는 같은 일정 하나를 반환하고 삭제된 일정을 다시 만들지 않는다', async () => {
+    const key = crypto.randomUUID();
+    const payload = { scheduledDate: '2027-09-13', stageId: stage.stageId, goal: '기회비용 복습' };
+    const post = (bearer = token) => quizRequest('POST', '/calendar/plans', payload, bearer, { 'Idempotency-Key': key });
+    const results = await Promise.all(Array.from({ length: 8 }, () => post()));
+    assert.deepEqual(results.map(result => result.status), Array(8).fill(201));
+    const planId = results[0].body.data.planId;
+    assert.ok(planId && results.every(result => result.body.data.planId === planId));
+    assert.equal((await post()).body.data.planId, planId);
+    const separate = await post(quizToken);
+    assert.equal(separate.status, 201);
+    assert.notEqual(separate.body.data.planId, planId);
+    const path = '/calendar/plans/' + planId;
+    assert.equal((await quizRequest('PATCH', path, { goal: '변경한 목표' }, token)).status, 200);
+    assert.equal((await post()).body.data.goal, '변경한 목표');
+    assert.equal((await quizRequest('DELETE', path, null, token)).status, 200);
+    assert.equal((await post()).status, 409);
+    assert.equal(await db.getRepository(E.StudyPlan).countBy({ createKey: key, userId: owner.userId }), 1);
+    assert.equal((await day(payload.scheduledDate)).body.data.schedules.length, 0);
+  });
+
+  await t.test('같은 키와 서로 다른 목표가 동시에 도착하면 하나만 등록된다', async () => {
+    const key = crypto.randomUUID();
+    const results = await Promise.all(['목표 가', '목표 나'].map(goal => quizRequest('POST', '/calendar/plans', {
+      scheduledDate: '2027-09-14', stageId: stage.stageId, goal,
+    }, token, { 'Idempotency-Key': key })));
+    assert.deepEqual(results.map(result => result.status).sort(), [201, 409]);
+    assert.equal(await db.getRepository(E.StudyPlan).countBy({ createKey: key }), 1);
+  });
+
   await t.test('normal Stage starts, resumes and hides answers before submission', async () => {
     const concurrentStarts = await Promise.all([begin(), begin()]);
     assert.deepEqual(concurrentStarts.map(row => row.status).sort(), [200, 201]);
