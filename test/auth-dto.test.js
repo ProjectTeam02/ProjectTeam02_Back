@@ -7,6 +7,8 @@ const env = require('../src/config/env');
 const AppError = require('../src/common/errors/AppError');
 const signupRequest = require('../src/modules/auth/dto/signupRequest.dto');
 const loginRequest = require('../src/modules/auth/dto/loginRequest.dto');
+const { passwordResetRequest } = require('../src/modules/extended-api/dto/extendedRequest.dto');
+const resetDelivery = require('../src/modules/auth/password-reset.delivery');
 const loginResponse = require('../src/modules/auth/dto/loginResponse.dto');
 const kakaoRequest = require('../src/modules/auth/dto/kakaoRequest.dto');
 const notificationSetting = require('../src/modules/notifications/dto/notificationSetting.dto');
@@ -28,6 +30,20 @@ test('signup DTO normalizes input and enforces DB column limits', () => {
   assert.throws(() => signupRequest.parse(undefined), isValidation);
 });
 
+test('signup and password reset accept the same email addresses as the app', () => {
+  const signup = email => signupRequest.parse({ email, password: 'password123', nickname: '학습자' });
+  const reset = email => passwordResetRequest({ body: { email } }).body;
+  for (const parse of [signup, reset]) {
+    for (const address of [' QA+1@Sub.Example.test ', 'User.Name@example.org', '가나다@예시.한국', 'a'.repeat(249) + '@b.com']) {
+      assert.equal(parse(address).email, address.trim().toLowerCase());
+    }
+    for (const address of ['', 'a@@example.test', 'name@example@b.test', 'a b@example.test', 'a@b',
+      'a@.test', 'a@b..test', 'a@b.test.', 'a'.repeat(250) + '@b.com']) {
+      assert.throws(() => parse(address), isValidation, address);
+    }
+  }
+});
+
 test('signup DTO checks passwordConfirm only when it is sent', () => {
   const base = { email: 'a@b.co', password: 'password123', nickname: 'n' };
   assert.equal(signupRequest.parse({ ...base, passwordConfirm: 'password123' }).password, 'password123');
@@ -38,6 +54,8 @@ test('signup DTO checks passwordConfirm only when it is sent', () => {
 
 test('login DTO does not apply signup policy or email format and refresh requires a token', () => {
   assert.deepEqual(loginRequest.parse({ email: ' OLD@Example.com ', password: 'short' }), { email: 'old@example.com', password: 'short' });
+  // 기존 계정은 가입 형식이 바뀌어도 인증 서비스에서 자격 증명을 비교한다.
+  assert.equal(loginRequest.parse({ email: ' Old@@Example.com ', password: 'short' }).email, 'old@@example.com');
   assert.throws(() => loginRequest.parse({ email: 'a@b.co' }), isValidation);
   assert.deepEqual(loginRequest.parseRefresh({ refreshToken: ' token ' }), { refreshToken: 'token' });
   assert.throws(() => loginRequest.parseRefresh({}), isValidation);
@@ -121,6 +139,19 @@ test.describe('auth HTTP responses use the DTO shape', () => {
     assert.equal(result.body.data.tokenType, 'Bearer');
     assert.equal(typeof result.body.data.expiresIn, 'number');
     assert.equal(db.rows(User).length, 1);
+  });
+
+  test('invalid email stops signup and password reset before account lookup or mail setup', async () => {
+    const createDelivery = test.mock.method(resetDelivery, 'create', () => null);
+    const signup = await post('/api/v1/auth/signup', { email: 'a@@example.test', password: 'password123', nickname: '학습자' });
+    const reset = await post('/api/v1/auth/password-reset/request', { email: 'a@b..test' });
+    for (const result of [signup, reset]) {
+      assert.equal(result.status, 422);
+      assert.equal(result.body.code, 'VALIDATION_ERROR');
+    }
+    assert.equal(AppDataSource.manager.getRepository.mock.callCount(), 0);
+    assert.equal(AppDataSource.transaction.mock.callCount(), 0);
+    assert.equal(createDelivery.mock.callCount(), 0);
   });
 
   test('signup rejects values that would overflow DB columns before touching the DB', async () => {
