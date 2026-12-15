@@ -55,7 +55,7 @@ test('학습 자료 공개 범위와 재조회 일관성', { skip: !config, time
   mock.post('/internal/v1/tutor/answer', (req, res) => res.json({
     requestId: req.body.requestId, answer: '학습 자료로 확인한 설명입니다.', groundingStatus: 'GROUNDED',
     sources: [{ documentId: tutorDoc, documentVersion: '2026-12-07.1', chunkId: 'private-chunk', rank: 1,
-      titleSnapshot: `자료 ${tutorDoc}`, relevanceScore: 0.9 }],
+      titleSnapshot: `자료 ${tutorDoc}`, relevanceScore: 0.9, paragraphIds: ['p3', 'p4', 'p3'] }],
     usage: { latencyMs: 1, cacheHit: false, retrievalStrategy: 'fixture' },
   }));
   const model = await listen(mock);
@@ -100,13 +100,22 @@ test('학습 자료 공개 범위와 재조회 일관성', { skip: !config, time
     assert.equal(again.duplicate, true);
     for (const message of [sent.assistantMessage, again.assistantMessage, history.items.find(row => row.role === 'ASSISTANT')]) {
       checkSources(message, [tutorDoc]);
+      assert.deepEqual(message.sources[0].paragraphIds, ['p3', 'p4']);
     }
+    // 검수 상태가 바뀌면 저장된 위치도 노출하지 않고, 승인 복원 시 원래 위치를 읽는다.
+    await ai.query("UPDATE ai.rag_documents SET license_review_status = 'PENDING' WHERE document_id = $1", [tutorDoc]);
+    const held = await api(`/tutor/conversations/${conversationId}/messages`);
+    assert.equal(held.items.find(row => row.role === 'ASSISTANT').sources[0].paragraphIds, undefined);
+    await ai.query("UPDATE ai.rag_documents SET license_review_status = 'APPROVED' WHERE document_id = $1", [tutorDoc]);
+    const restored = await api(`/tutor/conversations/${conversationId}/messages`);
+    assert.deepEqual(restored.items.find(row => row.role === 'ASSISTANT').sources[0].paragraphIds, ['p3', 'p4']);
     // 예전 답변의 문서 버전이 바뀌면, 새 본문을 근거로 열어 주지 않는다.
     await ai.query("UPDATE ai.rag_documents SET version = 'new' WHERE document_id = $1", [tutorDoc]);
     const changed = await api(`/tutor/conversations/${conversationId}/messages`);
     const citation = changed.items.find(row => row.role === 'ASSISTANT').sources[0];
     assert.equal(citation.documentId, tutorDoc);
     assert.equal(citation.documentVersion, undefined);
+    assert.equal(citation.paragraphIds, undefined);
   });
 
   // 3개 일반 문항과 별도의 보스 후보 7개를 한 지역에 만든다.

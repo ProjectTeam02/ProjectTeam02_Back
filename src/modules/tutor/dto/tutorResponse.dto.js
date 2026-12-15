@@ -22,6 +22,7 @@
  *   rank         number  1부터
  *   documentId   string
  *   documentVersion  string  내용·이용 승인과 인용 버전이 모두 일치하는 경우에만 포함
+ *   paragraphIds     string[]  검증된 답변에서 해당 판본의 위치를 알 때만 포함
  *   title        string | null  (ai_message_sources.title_snapshot)
  *   conceptCode  string | null
  *
@@ -31,12 +32,15 @@
  * 사용량 data: { dailyLimit, used, remaining }
  */
 const { iso } = require('../../../common/dto/fields');
+const paragraphIds = require('./paragraphIds');
 
-function source(entity) {
+function source(entity, grounded = false) {
+  const ids = grounded && entity.documentVersion && paragraphIds(entity.paragraphIds);
   return {
     rank: entity.rank,
     documentId: entity.documentId,
     ...(entity.documentVersion && { documentVersion: entity.documentVersion }),
+    ...(ids && { paragraphIds: ids }),
     title: entity.titleSnapshot ?? null,
     conceptCode: entity.conceptCode ?? null,
   };
@@ -55,7 +59,8 @@ function message(entity, sources = [], metadataEnabled = false) {
     groundingStatus: isAssistant ? (entity.groundingStatus ?? null) : null,
     createdAt: iso(entity.createdAt),
     completedAt: iso(entity.completedAt),
-    sources: isAssistant ? [...sources].sort((a, b) => a.rank - b.rank).map(source) : [],
+    sources: isAssistant ? [...sources].sort((a, b) => a.rank - b.rank)
+      .map(item => source(item, entity.groundingStatus === 'GROUNDED' && entity.status === 'COMPLETED')) : [],
     ...(isAssistant && metadataEnabled && entity.tutoringMeta ? { tutoringMeta: entity.tutoringMeta } : {}),
     ...(isAssistant && metadataEnabled && entity.proposedAction ? { proposedAction: entity.proposedAction } : {}),
   };

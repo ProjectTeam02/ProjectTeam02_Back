@@ -44,6 +44,13 @@ await users.findOneBy({ email });
 - 제약 이름이 고정되어 있어 중복 오류를 `err.driverError.constraint`로 구분할 수 있습니다 (예: `coin_ledger_request_id_key` = 같은 구매 requestId).
 - 서버가 `require('@leren/database')`를 하려면 먼저 빌드되어 있어야 합니다. 루트의 `npm run dev`·`npm start`는 `db:build`를 자동으로 먼저 실행합니다.
 
+### 튜터 참고 자료의 문장 위치
+
+마이그레이션 `1796300000000-TutorSourceParagraphs`는 `tutor.ai_message_sources.paragraph_ids`에
+검수본의 문장 ID만 저장한다. 이전 답변에는 위치를 채우지 않는다. AI 응답에 위치가 없거나
+목록 전체가 유효하지 않으면 NULL을 저장한다. 배포 시 서버 교체 전에 기존 migrate 단계를 실행한다.
+되돌리면 이 열의 위치만 사라지고 기존 답변과 출처는 남는다.
+
 ## 명령어 (레포 루트에서 실행)
 
 | 명령 | 하는 일 | 계정 |
