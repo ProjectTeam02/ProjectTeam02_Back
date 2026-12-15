@@ -1131,6 +1131,7 @@ Table tutor.ai_message_sources {
   message_id uuid [not null, ref: > tutor.ai_messages.message_id]
   document_id varchar(255) [not null, note: '논리 참조: ai.rag_documents.document_id (AI 응답 documentId, 예: bok800-154). rev.7 100→255']
   document_version varchar(100) [note: 'rev.6 integer NOT NULL → 문자열·null 허용 (AI 응답 documentVersion, 예: 2026). rev.7 50→100']
+  paragraph_ids text[] [note: '답변 생성 시 해당 문서 버전에서 인용한 문장 ID. 위치 미확인 시 null']
   chunk_id varchar(255) [not null, note: 'rev.6 필수. 논리 참조: ai.rag_document_chunks.chunk_id (AI 응답 chunkId). rev.7 100→255']
   title_snapshot varchar(500) [note: 'rev.7 255→500 (ai.rag_documents.title과 같음)']
   concept_code varchar(30) [note: '논리 참조: content.concepts.concept_code']

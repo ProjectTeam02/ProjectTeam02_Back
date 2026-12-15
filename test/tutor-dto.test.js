@@ -104,6 +104,25 @@ test('tutor message response hides internal AI fields and orders sources by rank
 /* ---------- 내부 AI 요청·응답 DTO ---------- */
 
 
+test('튜터 문장 위치는 검증된 답변과 승인된 판본에만 공개하고 잘못된 목록은 통째로 생략한다', () => {
+  const raw = aiAnswer('request');
+  const read = (ids, groundingStatus = 'GROUNDED') => aiResponseDto.parse({
+    ...raw, groundingStatus, sources: [{ ...raw.sources[0], paragraphIds: ids }],
+  }, raw.requestId).sources[0];
+  const source = read(['p4', 'p1', 'p4']);
+  assert.deepEqual(source.paragraphIds, ['p4', 'p1']);
+  for (const ids of [null, undefined, [], ['p0'], ['p1', 'X'], 'p1', [42], ['p10000'], Array(33).fill('p1')]) {
+    assert.equal(read(ids).paragraphIds, undefined);
+  }
+  assert.equal(read(['p1'], 'INSUFFICIENT').paragraphIds, undefined);
+  const message = { role: 'ASSISTANT', status: 'COMPLETED', groundingStatus: 'GROUNDED' };
+  const view = overrides => messageDto.message({ ...message, ...overrides }, [source]).sources[0];
+  assert.deepEqual(view({}).paragraphIds, ['p4', 'p1']);
+  assert.equal(view({ groundingStatus: 'INSUFFICIENT' }).paragraphIds, undefined);
+  assert.equal(view({ status: 'FAILED' }).paragraphIds, undefined);
+  assert.equal(messageDto.source({ ...source, documentVersion: null }, true).paragraphIds, undefined);
+});
+
 test('AI internal response is checked against DB column lengths before saving', () => {
   const requestId = id(7);
   assert.equal(aiResponseDto.parse(aiAnswer(requestId), requestId).sources[0].conceptCode, 'ECO-01');

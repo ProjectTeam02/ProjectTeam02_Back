@@ -57,6 +57,9 @@ const schemas = {
     properties: {
       rank: { type: 'integer', minimum: 1 }, documentId: { type: 'string' },
       documentVersion: { type: 'string', description: '승인된 현재 버전과 인용 시점의 버전이 일치하는 경우만 제공. GROUNDED 답변에만 열람 안내' },
+      paragraphIds: { type: 'array', minItems: 1, maxItems: 32, uniqueItems: true,
+        items: { type: 'string', pattern: '^p[1-9][0-9]{0,3}$' }, example: ['p3', 'p4'],
+        description: '완료된 GROUNDED 답변에만 제공하는 해당 documentVersion의 문장 위치. 이전 대화나 위치 미확인 시 생략' },
       title: { type: 'string', nullable: true }, conceptCode: { type: 'string', nullable: true },
     },
   },

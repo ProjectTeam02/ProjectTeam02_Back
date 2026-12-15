@@ -284,7 +284,12 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
           Object.assign(assistantMessage, answerPatch);
           const sourceRepo = repoFor(AiMessageSource, manager);
           for (const source of answer.sources) {
-            await sourceRepo.save(sourceRepo.create({ messageId: assistantMessage.messageId, documentId: source.documentId, documentVersion: source.documentVersion, chunkId: source.chunkId, titleSnapshot: source.titleSnapshot, conceptCode: source.conceptCode, rank: source.rank, relevanceScore: source.relevanceScore == null ? null : String(source.relevanceScore) }));
+            await sourceRepo.save(sourceRepo.create({
+              messageId: assistantMessage.messageId, documentId: source.documentId, documentVersion: source.documentVersion,
+              paragraphIds: source.paragraphIds ?? null, chunkId: source.chunkId, titleSnapshot: source.titleSnapshot,
+              conceptCode: source.conceptCode, rank: source.rank,
+              relevanceScore: source.relevanceScore == null ? null : String(source.relevanceScore),
+            }));
           }
           await messages.update({ messageId: userMessage.messageId }, { status: 'COMPLETED', completedAt });
           Object.assign(userMessage, { status: 'COMPLETED', completedAt });
