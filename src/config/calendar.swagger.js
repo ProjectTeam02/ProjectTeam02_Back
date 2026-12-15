@@ -51,7 +51,15 @@ module.exports = {
     '/api/v1/calendar/plans': { post: {
       tags: ['Calendar'], security: [{ bearerAuth: [] }], summary: '학습 일정 추가',
       description: '사용자 ID는 JWT에서 가져옵니다. 선택한 Stage/Concept을 통해 주제를 보존하며 목표는 별도 필드에 저장합니다. 날짜에 과거/미래 제한은 두지 않습니다.',
-      requestBody: body('ScheduleCreateRequest'), responses: { 201: success('일정 생성', 'ScheduleResponse'), ...commonErrors },
+      parameters: [{
+        name: 'Idempotency-Key', in: 'header', required: false, schema: uuid,
+        description: 'UUID v4. 같은 사용자의 같은 등록 재시도에는 같은 키와 본문을 보냅니다. 새 등록은 새 키를 쓰며, 키를 생략하면 매번 생성합니다.',
+      }],
+      requestBody: body('ScheduleCreateRequest'), responses: {
+        201: success('일정 생성 또는 같은 등록의 재시도. 수정·완료된 경우에도 같은 planId의 최신 상태 반환', 'ScheduleResponse'),
+        409: error('다른 본문으로 생성 키를 재사용했거나 해당 일정이 이미 삭제됨'),
+        ...commonErrors,
+      },
     } },
     '/api/v1/calendar/plans/{planId}': {
       patch: {
