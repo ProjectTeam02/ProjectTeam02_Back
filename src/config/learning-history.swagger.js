@@ -1,3 +1,4 @@
+const { referenceFields } = require('./learning-materials.swagger');
 const uuid = { type: 'string', format: 'uuid' };
 const timestamp = { type: 'string', format: 'date-time', nullable: true };
 const integer = { type: 'integer' };
@@ -59,6 +60,7 @@ module.exports = {
       } },
       isCorrect: { type: 'boolean', description: '제출 당시 저장된 값. 현재 선택지 정답 플래그로 다시 채점하지 않음' },
       explanation: { ...nullableText, description: '해당 submission.questionId 버전의 저장된 해설. 없으면 null' },
+      ...referenceFields,
       displayedChoiceOrder: { type: 'array', nullable: true, items: uuid, description: '저장된 순서 원문. 빈 배열이면 과거 화면 순서를 추측해 채우지 않음' },
       submittedAt: timestamp, responseTimeMs: { type: 'integer', nullable: true },
     } },

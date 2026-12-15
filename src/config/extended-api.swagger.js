@@ -1,3 +1,4 @@
+const { sources, referenceFields } = require('./learning-materials.swagger');
 const auth = [{ bearerAuth: [] }];
 const error = { description: '오류 응답', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } };
 const uuid = name => ({ name, in: 'path', required: true, schema: { type: 'string', format: 'uuid' } });
@@ -155,7 +156,7 @@ module.exports = {
       firstReason: { type: 'string', enum: ['WRONG', 'BOOKMARK'] },
       wrongCount: reviewCount, isBookmarked: { type: 'boolean' }, question: reviewRef('ReviewAttemptQuestion'),
     }),
-    ReviewAttemptSlot: reviewObject({
+    ReviewAttemptSlot: { type: 'object', required: ['submissionId', 'questionId', 'sequenceNo', 'question', 'isSubmitted', 'choiceId', 'isCorrect', 'explanation', 'sources'], properties: {
       submissionId: { ...reviewId, description: '서버 발급. 답안 제출 시 이 값을 재사용' },
       questionId: reviewId,
       sequenceNo: { type: 'integer', minimum: 1 },
@@ -164,7 +165,8 @@ module.exports = {
       choiceId: { ...reviewId, nullable: true },
       isCorrect: { type: 'boolean', nullable: true, description: '미제출이면 null' },
       explanation: { type: 'string', nullable: true, description: '미제출이면 null' },
-    }),
+      ...referenceFields,
+    } },
     ReviewAttemptQuestion: reviewObject({
       questionId: reviewId,
       questionCode: { type: 'string' },
@@ -178,6 +180,7 @@ module.exports = {
       reviewRef('ReviewAttempt'),
       reviewObject({ result: { type: 'object', required: ['isCorrect', 'explanation'], properties: {
         isCorrect: { type: 'boolean' }, explanation: { type: 'string', nullable: true },
+        sources,
         duplicate: { type: 'boolean', enum: [true], description: '동일 답안 재전송에만 포함' },
       } } }),
     ] },

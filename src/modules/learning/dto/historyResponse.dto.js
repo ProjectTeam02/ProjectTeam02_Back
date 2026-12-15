@@ -40,7 +40,7 @@ function summary(attempt, submissionRows) {
   };
 }
 
-function submission(row) {
+function submission(row, references) {
   const question = row.question;
   return {
     submissionId: row.submissionId, sequenceNo: row.sequenceNo, questionId: row.questionId,
@@ -52,6 +52,7 @@ function submission(row) {
     } : null,
     selectedAnswer: { choiceId: row.choiceId, choiceText: row.choice?.choiceText ?? null, selectedPosition: row.selectedPosition },
     isCorrect: row.isCorrect, explanation: question?.explanation ?? null,
+    ...references,
     displayedChoiceOrder: row.displayedChoiceOrder ?? null,
     submittedAt: iso(row.submittedAt), responseTimeMs: row.responseTimeMs ?? null,
   };

@@ -128,6 +128,7 @@ function reviewAttempt(attempt, submissions = []) {
         choiceId: isSubmitted ? row.choiceId : null,
         isCorrect: isSubmitted ? row.isCorrect : null,
         explanation: isSubmitted ? row.question.explanation : null,
+        ...(isSubmitted ? row.references : { sources: [] }),
       };
     }),
   };
