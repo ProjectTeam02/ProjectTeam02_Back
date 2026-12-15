@@ -32,7 +32,7 @@
  * 사용량 data: { dailyLimit, used, remaining }
  */
 const { iso } = require('../../../common/dto/fields');
-const paragraphIds = require('../paragraphIds');
+const paragraphIds = require('./paragraphIds');
 
 function source(entity, grounded = false) {
   const ids = grounded && entity.documentVersion && paragraphIds(entity.paragraphIds);

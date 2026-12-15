@@ -18,7 +18,7 @@
  */
 const AppError = require('../../../common/errors/AppError');
 const metadataDto = require('./tutorMetadata.dto');
-const paragraphIds = require('../paragraphIds');
+const paragraphIds = require('./paragraphIds');
 
 const SOURCE_LIMITS = Object.freeze({ documentId: 255, documentVersion: 100, chunkId: 255, titleSnapshot: 500, conceptCode: 30 });
 const USAGE_LIMITS = Object.freeze({ modelId: 100, embeddingModelId: 100, retrievalStrategy: 50 });
