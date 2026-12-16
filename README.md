@@ -93,6 +93,9 @@ Repository / Client → PostgreSQL / FastAPI / Kakao
 
 - `GET /api/v1/users/me`
 - `PATCH /api/v1/users/me/notifications`
+- `GET/PATCH /api/v1/users/me/notification-settings`
+- `PUT /api/v1/users/me/devices`, `DELETE /api/v1/users/me/devices/:deviceUuid`
+- `POST /api/v1/users/me/devices/test-push` · [등록한 기기에 테스트 알림 보내기](docs/api-integration-guide.md#테스트-알림)
 
 ### AI Tutor
 

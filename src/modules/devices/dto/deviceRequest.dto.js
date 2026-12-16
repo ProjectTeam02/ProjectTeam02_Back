@@ -1,6 +1,5 @@
 /**
- * 기기(푸시 토큰) 등록·해제 요청 데이터 형식 파일
- * 대상: PUT /api/v1/users/me/devices, DELETE /api/v1/users/me/devices/{deviceUuid}
+ * 기기(푸시 토큰) 등록·해제와 수신 테스트 요청을 검증한다.
  * 백엔드 작업: 요청을 검사·정규화해서 Service에 넘긴다. 길이 제한은 account.user_devices 컬럼 기준
  * 주의: 허용하지 않은 필드·쿼리는 422
  *
@@ -18,6 +17,7 @@ const f = require('../../../common/dto/fields');
 const PLATFORMS = ['IOS', 'ANDROID'];
 const DEVICE_UUID = /^[A-Za-z0-9._:-]{1,100}$/;
 const EXPO_TOKEN = /^Expo(nent)?PushToken\[[A-Za-z0-9_-]+\]$/;
+const TEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REGISTER_FIELDS = ['deviceUuid', 'platform', 'notificationPermission', 'pushToken', 'osVersion', 'appVersion', 'deviceModel'];
 const OPTIONAL_TEXT = { osVersion: 30, appVersion: 30, deviceModel: 100 };
 
@@ -32,12 +32,27 @@ function deviceUuid(value) {
   return value;
 }
 
+// 기존 DB의 토큰도 실제 발송 전에 등록 요청과 같은 규칙으로 검사한다.
+function isExpoPushToken(value) {
+  return typeof value === 'string' && value.length <= 512 && EXPO_TOKEN.test(value);
+}
+
 function pushToken(value) {
   if (value === null) return null;
-  if (typeof value !== 'string' || value.length > 512 || !EXPO_TOKEN.test(value)) {
+  if (!isExpoPushToken(value)) {
     throw AppError.validation('pushToken은 Expo 푸시 토큰(ExponentPushToken[...]) 형식이어야 합니다.');
   }
   return value;
+}
+
+// 발송 대상 토큰이나 문구를 요청에서 받지 않는다. testId는 알림 탭을 이번 요청과 대조할 때만 쓴다.
+function parseTestPush({ body, query }) {
+  noQuery(query);
+  const value = f.onlyKeys(f.object(body, 'body'), ['deviceUuid', 'testId'], 'body');
+  if (typeof value.testId !== 'string' || !TEST_ID.test(value.testId)) {
+    throw AppError.validation('testId는 UUID v4여야 합니다.');
+  }
+  return { body: { deviceUuid: deviceUuid(value.deviceUuid), testId: value.testId } };
 }
 
 function parseRegister({ body, query }) {
@@ -63,4 +78,4 @@ function parseRemove({ params, query, body }) {
   return { params: { deviceUuid: deviceUuid(f.object(params, 'params').deviceUuid) } };
 }
 
-module.exports = { PLATFORMS, parseRegister, parseRemove };
+module.exports = { PLATFORMS, isExpoPushToken, parseRegister, parseTestPush, parseRemove };
