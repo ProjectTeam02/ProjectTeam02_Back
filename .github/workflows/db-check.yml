@@ -197,4 +197,4 @@ jobs:
           psql -h localhost -U leren_admin -d leren_class_default_upgrade -v ON_ERROR_STOP=1 -f database/sql/init/01_app_schema.sql
           node --test test/integration/class-default-costume-migration-postgres.test.js
       - name: 8. 서버가 database 패키지를 불러오는지 확인
-        run: node -e "const db=require('@leren/database'); if(db.entities.length!==45 || !db.entities.includes(db.KakaoOAuthEntry) || !db.entities.includes(db.BossAttemptQuestion)) throw new Error('Unexpected entity registration'); console.log('entities', db.entities.length)"
+        run: node -e "const db=require('@leren/database'); if(db.entities.length!==46 || !db.entities.includes(db.ReserveAssignment) || !db.entities.includes(db.KakaoOAuthEntry) || !db.entities.includes(db.BossAttemptQuestion)) throw new Error('Unexpected entity registration'); console.log('entities', db.entities.length)"
