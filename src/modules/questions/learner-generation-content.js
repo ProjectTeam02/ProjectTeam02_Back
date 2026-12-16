@@ -1,11 +1,13 @@
 const { Question } = require('@leren/database');
 const AppError = require('../../common/errors/AppError');
 const { verifiedContext } = require('../tutor/verified-context.repository');
-const { wrongChoice } = require('../reviews/reviewItem.repository');
 const { generatedDraft } = require('./question.schema');
 const { scope } = require('./learner-generation-job.repository');
 
 const textKey = text => text.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+
+// 금액·수량이나 띄어쓰기만 바꾼 문제는 같은 풀이 틀로 취급한다.
+const patternKey = text => textKey(text).replace(/\d+(?:[.,]\d+)*/g, '#').replace(/[\s?!.,·'“”‘’"~]+/g, '');
 
 async function currentSources(manager, conceptId) {
   const context = await verifiedContext(manager, { conceptId });
@@ -21,14 +23,16 @@ function sourcesMatch(expected, current) {
 }
 
 function verifiedQuestionSources(question, job, current) {
-  const sources = scope(job)?.questionSources?.[question.questionId];
+  return verifiedSourceVersions(question, scope(job)?.questionSources?.[question.questionId], current);
+}
+
+function verifiedSourceVersions(question, sources, current) {
   return sourcesMatch(sources, current)
     && question.sourceDocumentIds?.length === sources.length
     && question.sourceDocumentIds.every(id => sources.some(source => source.documentId === id));
 }
 
-async function inputFor(manager, userId, original, questionCount) {
-  const sources = await currentSources(manager, original.conceptId);
+async function inputFor(manager, userId, original, questionCount, { sources, choice, assignedIds }) {
   if (!sources.length) {
     throw new AppError('버전 및 이용 조건이 승인된 개념 근거가 필요합니다.', 409, 'REVIEW_SOURCES_UNAVAILABLE');
   }
@@ -39,15 +43,14 @@ async function inputFor(manager, userId, original, questionCount) {
     LEFT JOIN tutor.ai_requests j ON j.request_id = q.generation_request_id
     WHERE q.concept_id = $1 AND q.status IN ('PUBLISHED', 'APPROVED')
       AND (q.is_review_reserve OR q.learning_objective IS NOT NULL)
-      AND (NOT COALESCE(j.knowledge_scope ? 'learnerReview', false) OR j.user_id = $2)
+      AND (NOT COALESCE(j.knowledge_scope ? 'learnerReview', false) OR j.user_id = $2 OR q.question_id = ANY($3::uuid[]))
     ORDER BY q.question_code, q.version DESC
-  `, [original.conceptId, userId]);
+  `, [original.conceptId, userId, assignedIds]);
   const learningObjectives = [...new Set([original.learningObjective, ...inventory.map(row => row.learningObjective)]
     .filter(value => value?.trim()).map(value => value.trim()))];
   if (!learningObjectives.length) {
     throw new AppError('문항은행에 이 개념의 학습 목표가 필요합니다.', 409, 'REVIEW_OBJECTIVES_UNAVAILABLE');
   }
-  const choice = await wrongChoice(manager, userId, original.questionId);
   return {
     concept: { conceptId: original.conceptId, conceptCode: original.concept.conceptCode,
       conceptVersion: original.concept.version, title: original.concept.title },
@@ -66,6 +69,8 @@ function invalidOutput() {
 function validatedOutput(output, input, requestId) {
   if (output?.requestId !== requestId || output.conceptId !== input.concept.conceptId
     || !Array.isArray(output.questions) || output.questions.length !== input.requested.questionCount) throw invalidOutput();
+  // 재사용분과 함께 제공할 신규 문항도 기존 풀이 또는 같은 배치의 단순 숫자 변형이면 저장하지 않는다.
+  const patterns = new Set(input.existingQuestions.map(row => patternKey(row.questionText)));
   return output.questions.map(question => {
     if (!question?.questionCategory || !question.difficulty || !Array.isArray(question.choices)
       || !question.choices.every(choice => choice?.isCorrect === true || (typeof choice?.feedbackText === 'string' && choice.feedbackText.trim()))
@@ -81,6 +86,9 @@ function validatedOutput(output, input, requestId) {
         learningObjective: question.learningObjective, questionCategory: question.questionCategory,
         difficulty: question.difficulty, sourceDocumentIds: sources.map(source => source.documentId),
       } }).body;
+      const pattern = patternKey(draft.questionText);
+      if (patterns.has(pattern)) throw new AppError('풀이 형태가 중복된 문항입니다.', 409, 'DUPLICATE_GENERATED_QUESTION');
+      patterns.add(pattern);
       return { draft, sources };
     } catch (error) {
       if (error.code !== 'VALIDATION_ERROR') throw error;
@@ -89,18 +97,20 @@ function validatedOutput(output, input, requestId) {
   });
 }
 
-async function lockAndRejectDuplicates(manager, conceptId, questions) {
+async function lockAndRejectDuplicates(manager, conceptId, questions, { reusable = false } = {}) {
   await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`review-generated-content:${conceptId}`]);
   const rows = await manager.getRepository(Question).find({
     where: { conceptId }, select: { questionId: true, questionText: true },
   });
   const batchIds = new Set(questions.map(question => question.questionId));
-  const texts = new Set(rows.filter(row => !batchIds.has(row.questionId)).map(row => textKey(row.questionText)));
+  const keyOf = reusable ? patternKey : textKey;
+  const texts = new Set(rows.filter(row => !batchIds.has(row.questionId)).map(row => keyOf(row.questionText)));
   for (const question of questions) {
-    const normalized = textKey(question.questionText);
+    const normalized = keyOf(question.questionText);
     if (texts.has(normalized)) throw new AppError('같은 개념에 중복 문항이 있습니다.', 409, 'DUPLICATE_GENERATED_QUESTION');
     texts.add(normalized);
   }
 }
 
-module.exports = { currentSources, sourcesMatch, verifiedQuestionSources, inputFor, validatedOutput, lockAndRejectDuplicates };
+module.exports = { currentSources, sourcesMatch, verifiedQuestionSources, verifiedSourceVersions, patternKey,
+  inputFor, validatedOutput, lockAndRejectDuplicates };

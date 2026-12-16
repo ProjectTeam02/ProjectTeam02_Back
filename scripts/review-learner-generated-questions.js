@@ -2,15 +2,18 @@ const reviewGeneratedQuestions = require('../src/modules/questions/learner-gener
 const dataSource = require('@leren/database/dist/migration-data-source').default;
 
 async function main() {
-  const [requestId, reviewerId, decision, comment, extra] = process.argv.slice(2);
-  if (!requestId || !reviewerId || !decision || !comment || extra !== undefined) {
-    console.error('사용법: node scripts/review-learner-generated-questions.js <requestId> <reviewerUserId> <APPROVE|REJECT> "<검수 의견>"');
+  const [requestId, reviewerId, decision, comment, option, extra] = process.argv.slice(2);
+  const reusable = option === '--reusable';
+  if (!requestId || !reviewerId || !decision || !comment || extra !== undefined
+    || (option !== undefined && (!reusable || decision !== 'APPROVE'))) {
+    console.error('사용법: node scripts/review-learner-generated-questions.js <requestId> <reviewerUserId> <APPROVE|REJECT> "<검수 의견>" [--reusable]');
     process.exitCode = 2;
     return;
   }
   await dataSource.initialize();
   try {
-    console.log(JSON.stringify(await reviewGeneratedQuestions(dataSource, { requestId, reviewerId, decision, comment })));
+    const result = await reviewGeneratedQuestions(dataSource, { requestId, reviewerId, decision, comment, reusable });
+    console.log(JSON.stringify({ ...result, reusable }));
   } finally {
     await dataSource.destroy();
   }
