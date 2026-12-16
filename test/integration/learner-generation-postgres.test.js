@@ -16,6 +16,7 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
   const makeService = require('../../src/modules/questions/learner-generation.service');
   const makeRoutes = require('../../src/modules/questions/learner-generation.routes');
   const review = require('../../src/modules/questions/learner-generation-review.service');
+  const readyService = require('../../src/modules/notifications/review-ready.service');
   const app = require('../../src/app');
   const oldSecret = env.jwtAccessSecret;
   const db = E.AppDataSource;
@@ -261,7 +262,36 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
     await operator.query("UPDATE ai.rag_documents SET version = 'v2' WHERE document_id = $1", [entry.documentId]);
     await assert.rejects(() => decide(accepted.requestId), { statusCode: 409 });
     await operator.query("UPDATE ai.rag_documents SET version = 'v1' WHERE document_id = $1", [entry.documentId]);
+    // 두 서버가 동시에 실행돼도 신청한 계정의 활성 기기에만 승인 요청당 한 번 발송해요.
+    const sent = [];
+    const pushClient = { send: async messages => {
+      sent.push(...messages);
+      return messages.map(m => m.to.startsWith('invalid')
+        ? { status: 'error', details: { error: 'DeviceNotRegistered' } } : { status: 'ok' });
+    } };
+    const first = readyService({ dataSource: db, pushClient });
+    const secondServer = readyService({ dataSource: replica, pushClient });
+    for (const user of [owner, other]) {
+      const path = '/users/me/notification-settings';
+      assert.equal(data(await http(api, user, 'GET', path)).reviewReadyEnabled, false);
+      const body = { reviewReadyEnabled: true };
+      assert.equal(data(await http(api, user, 'PATCH', path, { body })).reviewReadyEnabled, true);
+      await save(E.UserDevice, { deviceUuid: randomUUID(), userId: user.userId, platform: 'ANDROID',
+        notificationPermission: true, pushToken: 'active-' + user.userId });
+    }
+    const invalid = await save(E.UserDevice, { deviceUuid: randomUUID(), userId: owner.userId, platform: 'ANDROID',
+      notificationPermission: true, pushToken: 'invalid-' + owner.userId });
+    await save(E.UserDevice, { deviceUuid: randomUUID(), userId: owner.userId, platform: 'ANDROID',
+      notificationPermission: false, pushToken: 'blocked-' + owner.userId });
+    assert.equal((await first.runOnce()).reserved, 0);
     assert.equal((await decide(accepted.requestId)).status, 'APPROVED');
+    const counts = await Promise.all([first.runOnce(), secondServer.runOnce()]);
+    assert.equal(counts[0].sent + counts[1].sent, 1);
+    assert.equal(counts[0].deactivated + counts[1].deactivated, 1);
+    assert.equal((await first.runOnce()).reserved, 0);
+    assert.deepEqual(sent.map(message => message.to).sort(), ['active-' + owner.userId, invalid.pushToken]);
+    assert.deepEqual(sent[0].data, { type: 'REVIEW_READY', originalQuestionId: entry.original.questionId });
+    assert.equal((await db.getRepository(E.UserDevice).findOneByOrFail({ deviceId: invalid.deviceId })).isActive, false);
     observations.ready = await http(second, owner, 'GET', entry.gen);
     assert.equal(data(observations.ready).job.status, 'READY');
     assert.ok((await linked(accepted.requestId)).every(question => question.reviewedBy === operatorAccount.userId && question.reviewedAt));
@@ -306,6 +336,41 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
     assert.notEqual(renewed.requestId, accepted.requestId);
     await decide(renewed.requestId, 'REJECT');
     assert.equal((await state(api, owner, entry)).failureCode, 'REVIEW_REJECTED');
+    assert.equal((await first.runOnce()).reserved, 0);
+  });
+
+  await t.test('동의 철회·자료 회수·풀이 완료·오래된 승인에는 알림을 보내지 않는다', async () => {
+    let calls = 0;
+    const ready = readyService({ dataSource: db, pushClient: { send: async () => { calls++; return []; } } });
+    for (const reason of ['disabled', 'opt-out', 'withdrawn', 'completed', 'expired']) {
+      const owner = await actor(reason);
+      const entry = await fixtures();
+      await entry.addWrong(owner);
+      await exhaust(owner, entry);
+      const path = '/users/me/notification-settings';
+      const setEnabled = reviewReadyEnabled => http(api, owner, 'PATCH', path, { body: { reviewReadyEnabled } }).then(data);
+      await setEnabled(reason !== 'disabled');
+      await save(E.UserDevice, { deviceUuid: randomUUID(), userId: owner.userId, platform: 'ANDROID',
+        notificationPermission: true, pushToken: 'active-' + owner.userId });
+      const request = data(await start(api, owner, entry, reason), 202).job;
+      await waitFor(owner, entry, 'PENDING_REVIEW');
+      await decide(request.requestId);
+      if (reason === 'disabled') await setEnabled(true);
+      if (reason === 'opt-out') await setEnabled(false);
+      if (reason === 'withdrawn') {
+        await operator.query("UPDATE ai.rag_documents SET license_review_status = 'REJECTED' WHERE document_id = $1", [entry.documentId]);
+      }
+      if (reason === 'completed') {
+        for (let index = 0; index < policy.questionCount; index++) {
+          await submit(owner, data(await http(api, owner, 'POST', `${entry.root}/attempts`), 201));
+        }
+        assert.equal(data(await http(api, owner, 'GET', entry.root)).state, 'EXHAUSTED');
+      }
+      const counts = await ready.runOnce(new Date(Date.now() + (reason === 'expired' ? 90000000 : 0)));
+      assert.equal(counts.reserved, reason === 'disabled' ? 0 : 1, reason);
+      assert.equal(counts.skipped, counts.reserved, reason);
+      assert.equal(calls, 0, reason);
+    }
   });
 
   await t.test('fails closed on invalid concept, source, duplicate, save failure, and transport errors', async () => {
