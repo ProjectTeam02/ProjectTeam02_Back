@@ -6,10 +6,14 @@ const jobs = require('./learner-generation-job.repository');
 const content = require('./learner-generation-content');
 const { hasAnswerKey } = require('../quizzes/question-pool-policy');
 
-async function reviewGeneratedQuestions(dataSource, { requestId, reviewerId, decision, comment }) {
+async function reviewGeneratedQuestions(dataSource, { requestId, reviewerId, decision, comment, reusable = false }) {
   requestId = fields.uuid(requestId, 'requestId');
   reviewerId = fields.uuid(reviewerId, 'reviewerId');
   decision = fields.oneOf(decision, ['APPROVE', 'REJECT'], 'decision');
+  // 기존 검수 도구와 과거 승인은 요청자 전용이다. 공유는 검수자가 명시한 경우에만 허용한다.
+  if (typeof reusable !== 'boolean' || (reusable && decision !== 'APPROVE')) {
+    throw new AppError('승인할 때만 문항 재사용을 허용할 수 있습니다.', 422, 'VALIDATION_ERROR');
+  }
   comment = fields.string(comment, 'comment', 1000);
   return dataSource.transaction(async manager => {
     // Only the content owner role (or an authorized role member) may run this operator action.
@@ -35,7 +39,7 @@ async function reviewGeneratedQuestions(dataSource, { requestId, reviewerId, dec
     }
     if (decision === 'APPROVE') {
       const sources = await content.currentSources(manager, scope.conceptId);
-      await content.lockAndRejectDuplicates(manager, scope.conceptId, questions);
+      await content.lockAndRejectDuplicates(manager, scope.conceptId, questions, { reusable });
       const choices = await manager.getRepository(QuestionChoice).findBy({ questionId: In(questions.map(question => question.questionId)) });
       for (const question of questions) {
         const options = choices.filter(choice => choice.questionId === question.questionId);
@@ -55,7 +59,7 @@ async function reviewGeneratedQuestions(dataSource, { requestId, reviewerId, dec
       UPDATE tutor.ai_requests
       SET knowledge_scope = jsonb_set(knowledge_scope, '{learnerReview,reviewDecision}', $2::jsonb)
       WHERE request_id = $1
-    `, [requestId, JSON.stringify({ decision, reviewerId, reviewedAt, role })]);
+    `, [requestId, JSON.stringify({ decision, reviewerId, reviewedAt, role, reusable })]);
     // 승인과 함께 발송 대기만 기록합니다. 커밋 후 스케줄러가 수신 동의와 문항 공개 상태를 다시 확인합니다.
     if (decision === 'APPROVE') {
       await manager.query(`

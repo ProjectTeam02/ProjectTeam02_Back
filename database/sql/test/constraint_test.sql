@@ -188,8 +188,11 @@ SELECT pg_temp.expect_ok (95, 'AI 문항 저장 (근거·분류·학습 목표 �
 SELECT pg_temp.expect_err(96, '정의되지 않은 문제 분류 거부', $q$INSERT INTO questions (question_code, concept_id, question_text, explanation, generated_by, question_category) VALUES ('Q-97-4','00000000-0000-0000-0000-0000000000c1','물가가 오르면?','화폐 가치 하락','MANUAL','QUIZ')$q$, '22P02');
 
 -- 97~98 #98 영역별 스키마
-INSERT INTO result SELECT 97, '영역별 스키마 테이블 수 (미사용 테이블 6개 삭제 반영)',
-  string_agg(schemaname || ':' || n, ',' ORDER BY schemaname) = 'account:10,character:5,content:10,learning:5,review:5,reward:5,tutor:5'
+INSERT INTO result SELECT 97, '영역별 스키마 테이블 수와 예비 문항 배정 권한',
+  string_agg(schemaname || ':' || n, ',' ORDER BY schemaname) = 'account:10,character:5,content:10,learning:5,review:6,reward:5,tutor:5'
+    AND has_table_privilege('app_user', 'review.reserve_assignments', 'SELECT')
+    AND has_table_privilege('app_user', 'review.reserve_assignments', 'INSERT')
+    AND NOT has_table_privilege('app_user', 'review.reserve_assignments', 'UPDATE, DELETE, TRUNCATE')
     AND to_regclass('learning.boss_attempt_questions') IS NOT NULL
     AND to_regclass('character.legacy_equipped_costumes') IS NULL,
   string_agg(schemaname || ':' || n, ',' ORDER BY schemaname)

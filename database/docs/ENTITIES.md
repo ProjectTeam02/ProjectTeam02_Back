@@ -1,6 +1,6 @@
 # 엔티티 목록 (v3 rev.8 + #97·#98 + E-1 + 미사용 테이블 삭제)
 
-`src/entities` 아래 45개 엔티티와 테이블·관계 대응표입니다. 모두 `leren_erd.dbml` 1~8절과 같은 DB를 만듭니다. #98부터 엔티티 폴더 = 영역 = DB 스키마입니다 (`progress/` → `learning`, `ai/` → `tutor`, 나머지는 폴더 이름과 같음). app 스키마에는 TypeORM 관리용(migrations, typeorm_metadata)만 남습니다. ai 스키마(9절)는 엔티티 없이 `sql/init/03_ai_tables.sql`·`04_ai_vector_table.sql`로 만듭니다.
+`src/entities` 아래 46개 엔티티와 테이블·관계 대응표입니다. 모두 `leren_erd.dbml` 1~8절과 같은 DB를 만듭니다. #98부터 엔티티 폴더 = 영역 = DB 스키마입니다 (`progress/` → `learning`, `ai/` → `tutor`, 나머지는 폴더 이름과 같음). app 스키마에는 TypeORM 관리용(migrations, typeorm_metadata)만 남습니다. ai 스키마(9절)는 엔티티 없이 `sql/init/03_ai_tables.sql`·`04_ai_vector_table.sql`로 만듭니다.
 
 - 클래스·파일 이름: 테이블 이름의 단수형 PascalCase / kebab-case (`user_costumes` → `UserCostume`, `user-costumes.entity.ts`)
 - 속성 이름: 컬럼 이름의 camelCase = API 필드 이름 (`item_id` → `itemId`, `submission_id` → `submissionId`)
@@ -75,6 +75,7 @@
 | `review_missions` | `ReviewMission` | `user` → User |
 | `review_attempts` | `ReviewAttempt` | `user` → User<br>`mission` → ReviewMission |
 | `review_submissions` | `ReviewSubmission` | `reviewAttempt` → ReviewAttempt<br>`reviewItem` → ReviewItem<br>`question` → Question<br>`choice` → QuestionChoice (복합 FK) |
+| `reserve_assignments` | `ReserveAssignment` | `user` → User<br>`question` → Question<br>`request` → AiRequest (배정받는 사용자의 요청) |
 | `study_plans` | `StudyPlan` | `user` → User<br>`stage` → Stage<br>`concept` → Concept |
 
 ## AI Tutor (멀티턴 RAG) (`ai/` → 스키마 `tutor`)
