@@ -28,6 +28,17 @@ test('tutor conversation request: entryPoint enum, uuid context, unknown field r
   assert.throws(() => request.parseConversation({ userId: id(9) }), isValidation);
 });
 
+test('대화 제목은 유효한 방 ID와 한 줄 문자열만 허용하고 유니코드 글자 수를 센다', () => {
+  const params = { id: id(1) };
+  const title = '📚'.repeat(100);
+  assert.deepEqual(schema.renameConversation({ params, body: { title: `  ${title}  ` } }), { params, body: { title } });
+  for (const body of [undefined, {}, { title: 2 }, { title: null }, { title: '  ' }, { title: title + '가' },
+    { title: '첫\n줄' }, { title: '가\r나' }, { title: '가\u2028나' }, { title: '가\u0000나' }, { title, userId: id(3) }]) {
+    assert.throws(() => schema.renameConversation({ params, body }), isValidation);
+  }
+  assert.throws(() => schema.renameConversation({ params: { id: 'bad' }, body: { title } }), isValidation);
+});
+
 test('tutor message request: required fields, defaults and DB length limits', () => {
   const parsed = request.parseMessage({ conversationId: id(1), question: '  기회비용이 뭐야?  ' }, {});
   assert.deepEqual(parsed, { conversationId: id(1), question: '기회비용이 뭐야?', modelTier: 'BASIC', clientMessageId: null, context: null, knowledgeScope: null });
@@ -76,6 +87,30 @@ test('tutor conversation response hides userId and summary', () => {
   });
   assert.deepEqual(Object.keys(data).sort(), ['contextConceptId', 'contextStageId', 'contextTopicId', 'conversationId', 'createdAt', 'entryPoint', 'status', 'title', 'updatedAt']);
   assert.equal(data.createdAt, now.toISOString());
+});
+
+test('목록은 제목이 없는 방의 첫 사용자 질문만 한 번에 읽고 한 줄로 줄인다', async () => {
+  const ds = fakeDataSource();
+  const userId = id(9);
+  const rooms = [1, 2, 3, 4].map(n => ({ conversationId: id(n), userId, updatedAt: n, title: n === 2 ? '내 제목' : null }));
+  ds.tables.get(AiConversation).push(...rooms);
+  ds.tables.get(AiMessage).push(
+    { conversationId: id(1), role: 'ASSISTANT', sequenceNo: 1, content: '인사' },
+    { conversationId: id(1), role: 'USER', sequenceNo: 4, content: '다음 질문' },
+    { conversationId: id(1), role: 'USER', sequenceNo: 2, content: ' 기회\n 비용   질문 ' },
+    { conversationId: id(2), role: 'USER', sequenceNo: 1, content: '바뀌면 안 됨' },
+    { conversationId: id(4), role: 'USER', sequenceNo: 1, content: '📚'.repeat(101) },
+  );
+  const calls = [];
+  const query = ds.manager.query;
+  ds.manager.query = (sql, params) => { calls.push(params); return query(sql, params); };
+  const service = tutorService(ds);
+  const list = await service.listConversations(userId, { skip: 0, take: 4, page: 1, pageSize: 4 });
+  assert.deepEqual(list.items.map(room => room.title), ['📚'.repeat(99) + '…', null, '내 제목', '기회 비용 질문']);
+  assert.deepEqual(calls, [[userId, [id(4), id(3), id(1)]]]);
+  assert.equal(rooms[0].title, null);
+  await service.listConversations(userId, { skip: 2, take: 1, page: 3, pageSize: 1 });
+  assert.equal(calls.length, 1);
 });
 
 test('tutor message response hides internal AI fields and orders sources by rank', () => {

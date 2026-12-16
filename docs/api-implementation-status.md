@@ -11,6 +11,7 @@
 | GET | `/api/v1/users/me` | IMPLEMENTED | `user.routes.js` | `user.controller.js` | 성장 정보 포함 사용자 조회 | TypeORM `users`/`user_growth` | 인증 사용자 smoke 통과 | 없음 |
 | POST | `/api/v1/tutor/conversations` | IMPLEMENTED | `tutor.routes.js` | `tutor.controller.js` | 사용자 소유 대화 생성 | TypeORM `ai_conversations` | 생성 smoke 통과 | 없음 |
 | GET | `/api/v1/tutor/conversations` | IMPLEMENTED | `tutor.routes.js` | `tutor.controller.js` | 페이지네이션 목록 조회 | TypeORM `ai_conversations` | 목록 smoke 통과 | 없음 |
+| PATCH | `/api/v1/tutor/conversations/{id}` | IMPLEMENTED | `tutor.routes.js` | `tutor.controller.js` | 본인 대화 제목 변경 | `ai_conversations.title` | `tutor-user-isolation-postgres.test.js` | 없음 |
 | GET | `/api/v1/tutor/conversations/{id}/messages` | IMPLEMENTED | `tutor.routes.js` | `tutor.controller.js` | 소유권 확인 후 메시지 조회 | TypeORM `ai_messages`/`ai_message_sources` | 빈 기록 조회 smoke 통과 | 없음 |
 | POST | `/api/v1/tutor/messages` | BLOCKED | `tutor.routes.js` | `tutor.controller.js` | quota 예약, History 구성, FastAPI 위임 | TypeORM `ai_*` 테이블 | 입력 검증만 통과 | OpenRouter/실제 RAG 호출 및 승인 문서 인덱스 필요 |
 | GET | `/api/v1/tutor/usage` | IMPLEMENTED | `tutor.routes.js` | `tutor.controller.js` | 서울 기준 일일 사용량 조회 | TypeORM `ai_requests` | usage smoke 통과 | 운영 동시성 부하 테스트 |
