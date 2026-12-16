@@ -7,6 +7,9 @@ import { User } from '../account/users.entity';
 /** AI 호출 기록·비용·일일 사용량. 턴 1회 = TUTOR 요청 1건. */
 @Unique('ai_requests_idempotency_key_key', ['idempotencyKey'])
 @Index('ai_requests_user_id_usage_date_status_idx', ['userId', 'usageDate', 'status'])
+@Index('ai_requests_review_ready_pending_idx', ['requestId'], {
+  where: "knowledge_scope #>> '{learnerReview,notificationStatus}' = 'PENDING'",
+})
 @Entity({ name: 'ai_requests', schema: 'tutor' })
 export class AiRequest {
   /** AI 요청 ID. 내부 API requestId */

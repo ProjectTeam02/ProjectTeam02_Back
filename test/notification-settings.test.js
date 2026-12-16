@@ -16,11 +16,13 @@ let base;
 let token;
 let settings;
 let supportsSchedule;
+let supportsReview;
 
 test.beforeEach(async () => {
   env.jwtAccessSecret = 'notification-settings-test-secret';
   settings = [];
   supportsSchedule = true;
+  supportsReview = false;
   const session = { userId: ids.user, sessionId: ids.session, revokedAt: null, expiresAt: new Date(Date.now() + 60000) };
   const getRepository = entity => {
     if (entity === UserSession) return { findOne: async () => ({ ...session }) };
@@ -31,8 +33,10 @@ test.beforeEach(async () => {
     assert.equal(entity, UserSetting);
     const find = where => structuredClone(settings.find(row => row.userId === where.userId) ?? null);
     return {
-      metadata: { findColumnWithPropertyName: key => supportsSchedule && key === 'scheduleReminderEnabled'
-        ? { databaseName: 'schedule_reminder_enabled' } : undefined },
+      metadata: { findColumnWithPropertyName(key) {
+        if (supportsReview && key === 'reviewReadyEnabled') return { databaseName: 'review_ready_enabled' };
+        if (supportsSchedule && key === 'scheduleReminderEnabled') return { databaseName: 'schedule_reminder_enabled' };
+      } },
       findOneBy: async where => find(where),
       findOneByOrFail: async where => find(where),
       upsert: async patch => {
@@ -56,6 +60,20 @@ test.afterEach(async () => {
   await new Promise(resolve => server.close(resolve));
   test.mock.restoreAll();
   env.jwtAccessSecret = originalSecret;
+});
+
+test('새 문제 알림은 지원 서버에서만 노출하고 별도 신청한 경우에만 켠다', async () => {
+  const path = '/notification-settings';
+  assert.equal((await call('PATCH', path, { reviewReadyEnabled: true })).status, 503);
+  supportsReview = true;
+  assert.equal((await call('GET', path)).body.data.reviewReadyEnabled, false);
+  assert.equal((await call('PATCH', path, { reviewReadyEnabled: 'true' })).status, 422);
+  assert.equal((await call('PATCH', path, { reviewReadyEnabled: true })).body.data.reviewReadyEnabled, true);
+  assert.equal((await call('PATCH', path, { reminderEnabled: true })).body.data.reviewReadyEnabled, true);
+  assert.equal((await call('GET', path)).body.data.reviewReadyEnabled, true);
+  const result = (await call('PATCH', path, { reviewReadyEnabled: false })).body.data;
+  assert.equal(result.reviewReadyEnabled, false);
+  assert.equal(result.reminderEnabled, true);
 });
 
 async function call(method, path, body) {
@@ -140,6 +158,7 @@ test('Swagger: 공식 API는 선택 필드·실제 응답 코드, 호환 API는 
   assert.equal(schema.required, undefined);
   assert.equal(schema.minProperties, 1);
   assert.equal(schema.properties.scheduleReminderEnabled.type, 'boolean');
+  assert.equal(schema.properties.reviewReadyEnabled.type, 'boolean');
   for (const operation of [official.get, official.patch]) assert.deepEqual(Object.keys(operation.responses).sort(), ['200', '401', '422', '503']);
   assert.equal(spec.paths['/api/v1/users/me/notifications'].patch.deprecated, true);
   assert.equal('dailyGoalCount' in spec.components.schemas.NotificationSetting.properties, false);

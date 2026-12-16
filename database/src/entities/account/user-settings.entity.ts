@@ -28,6 +28,10 @@ export class UserSetting {
   @Column({ name: 'schedule_reminder_enabled', type: 'boolean', default: false })
   scheduleReminderEnabled!: boolean;
 
+  /** 요청한 유사 문항의 검수 승인 알림은 명시적으로 신청한 회원만 받습니다. */
+  @Column({ name: 'review_ready_enabled', type: 'boolean', default: false })
+  reviewReadyEnabled!: boolean;
+
   /** 학습 알림 사용 여부. API reminderEnabled */
   @Column({ name: 'reminder_enabled', type: 'boolean', default: false })
   reminderEnabled!: boolean;

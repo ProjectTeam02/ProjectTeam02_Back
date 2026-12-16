@@ -7,7 +7,7 @@
  */
 const env = require('../../config/env');
 
-function createReminderScheduler({ service, intervalMs = 60000, logger = console, now = () => new Date() } = {}) {
+function createReminderScheduler({ service, intervalMs = 60000, logger = console, now = () => new Date(), label = 'reminder' } = {}) {
   let timer = null;
   let firstTimer = null;
   let running = false;
@@ -17,10 +17,10 @@ function createReminderScheduler({ service, intervalMs = 60000, logger = console
     running = true;
     try {
       const result = await service.runOnce(now());
-      if (result.reserved) logger.log(`[reminder] 대상 ${result.reserved}명, 성공 ${result.sent}, 실패 ${result.failed}, 기기 해제 ${result.deactivated}`);
+      if (result.reserved) logger.log(`[${label}] 대상 ${result.reserved}건, 성공 ${result.sent}, 실패 ${result.failed}, 제외 ${result.skipped ?? 0}, 기기 해제 ${result.deactivated}`);
       return result;
     } catch (error) {
-      logger.error(`[reminder] 실행 실패: ${error?.code || error?.name || 'ERROR'}`);
+      logger.error(`[${label}] 실행 실패: ${error?.code || error?.name || 'ERROR'}`);
       return { error: true };
     } finally {
       running = false;
@@ -55,11 +55,15 @@ function createReminderScheduler({ service, intervalMs = 60000, logger = console
 function startReminderScheduler({ config = env, logger = console } = {}) {
   if (!config.pushSchedulerEnabled || config.nodeEnv === 'test') return null;
   const { createPushClient } = require('./push.client');
-  const service = require('./reminder.service')({ pushClient: createPushClient() });
+  const pushClient = createPushClient();
+  const service = require('./reminder.service')({ pushClient });
   const scheduler = createReminderScheduler({ service, logger });
+  // 승인 알림 발송이 길어져도 정각 학습 알림이 밀리지 않게 별도 실행합니다.
+  const ready = createReminderScheduler({ service: require('./review-ready.service')({ pushClient }), logger, label: 'review-ready' });
   scheduler.start();
+  ready.start();
   logger.log('[reminder] 학습 알림 스케줄러 시작 (1분 간격)');
-  return scheduler;
+  return { ...scheduler, start() { scheduler.start(); ready.start(); }, stop() { scheduler.stop(); ready.stop(); } };
 }
 
 module.exports = { createReminderScheduler, startReminderScheduler };
