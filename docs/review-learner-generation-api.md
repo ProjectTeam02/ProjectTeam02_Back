@@ -32,6 +32,16 @@ Idempotency-Key: user-action-unique-key
 
 격리 통합 테스트에서 새 명시 요청은 202, 동시 재전송은 200과 같은 작업 ID를 반환했습니다. GET에서 `GENERATING → PENDING_REVIEW → READY` 전이를 확인했습니다. 이때 생성 대기에는 저장 문항 0개, 검수 대기에는 테스트용 배치 2개가 집계됐습니다. 모의 전송 실패는 GET 200의 `FAILED`와 `GENERATOR_OUTCOME_UNKNOWN`을 반환했습니다. 전체 관측 응답은 통합 테스트에 `LEREN_GENERATION_EVIDENCE_PATH`를 지정해 JSON으로 기록할 수 있습니다.
 
+## 새 문제 준비 알림
+
+기존 `GET/PATCH /api/v1/users/me/notification-settings`의 선택 필드 `reviewReadyEnabled`로 신청합니다. 기본값은 꺼짐입니다. 구버전 서버에서 필드가 생략되면 앱은 스위치를 숨기고 저장 요청에서도 제외합니다. 기존 계정의 학습 알림과 시각은 유지합니다.
+
+1. DB 마이그레이션 `ReviewReadyNotification1796400000000` 적용 후 API 서버와 검수 도구를 함께 업데이트합니다. 검수 도구에서 승인할 때 수신에 동의한 요청자만 `learnerReview.notificationStatus`가 `PENDING`이 됩니다. 이전 승인 이력은 발송하지 않습니다.
+2. `PUSH_SCHEDULER_ENABLED=true`이면 1분마다 서버별 최대 20건을 처리합니다. 처리 직전에 신청 상태, 원문 오답, 공개된 출처와 남은 문항, 기기 권한과 토큰을 다시 확인합니다. 승인 후 24시간이 지났거나 더 이상 풀 문제가 없으면 건너뜁니다.
+3. 푸시 `data`에는 `type=REVIEW_READY`와 `originalQuestionId`만 담습니다. 앱이 로그인한 회원의 복습 노트에서 일치하는 원문을 찾아 유사 문항을 엽니다.
+
+한 요청으로 여러 문제가 승인돼도 활성 기기당 한 번만 발송을 시도합니다. 여러 서버가 동작할 때 `FOR UPDATE SKIP LOCKED`로 한 서버만 선점합니다. 상태는 `CLAIMED`에서 `SENT`, `FAILED`, `SKIPPED` 중 하나로 바뀝니다. `SENT`는 Expo가 한 기기 이상을 접수했다는 의미입니다. 발송 중 서버가 중단돼 `CLAIMED`에 남은 경우와 전송 결과가 불명확한 경우는 중복 방지를 위해 자동 재발송하지 않습니다.
+
 ## 저장·동시성·복구
 
 `tutor.ai_requests`의 `QUESTION_GEN`, `RESERVED/SUCCEEDED/FAILED`, `user_id`, 고유 멱등 키, `knowledge_scope`를 사용합니다. 학습자 작업은 `knowledge_scope.learnerReview`로 구분해 기존 내부 생성 작업과 공존합니다. 요청은 사용자 잠금과 사용자·개념 잠금 순으로 검사합니다. 복습 시작·제출과 같은 사용자 잠금을 사용해 소진 판정과 예약을 직렬화합니다. 다른 요청 키는 기존 작업에 중복 키로 기록합니다.
@@ -50,7 +60,7 @@ Idempotency-Key: user-action-unique-key
 node scripts/review-learner-generated-questions.js <requestId> <reviewerUserId> <APPROVE|REJECT> "<검수 의견>"
 ```
 
-기존 migration DB 연결 설정을 사용하며 실제 DB 세션은 문항 테이블 소유 역할의 권한을 보유해야 합니다. 승인 시 검수 작업자 연결에도 `ai.rag_documents` 메타데이터 읽기 권한이 필요합니다. 문항에 검수자를 저장하고, 작업에는 실제 DB 역할과 검수 결정을 함께 기록합니다. 승인 시 개념, 복습 용도, 보기·설명·피드백, 문서 버전과 현행 승인·라이선스를 다시 검사합니다. 풀이 시에도 근거를 확인하므로 승인 후 철회 또는 버전 교체가 있으면 접근이 차단됩니다. 요청자에게만 제공하며 공용·일반 Stage·Boss 은행에 배정하지 않습니다. 스키마 Migration은 없습니다.
+기존 migration DB 연결 설정을 사용하며 실제 DB 세션은 문항 테이블 소유 역할의 권한을 보유해야 합니다. 승인 시 검수 작업자 연결에도 `ai.rag_documents` 메타데이터 읽기 권한이 필요합니다. 문항에 검수자를 저장하고, 작업에는 실제 DB 역할과 검수 결정을 함께 기록합니다. 승인 시 개념, 복습 용도, 보기·설명·피드백, 문서 버전과 현행 승인·라이선스를 다시 검사합니다. 풀이 시에도 근거를 확인하므로 승인 후 철회 또는 버전 교체가 있으면 접근이 차단됩니다. 요청자에게만 제공하며 공용·일반 Stage·Boss 은행에 배정하지 않습니다. 새 문제 준비 알림이 포함된 검수 도구를 사용하기 전에 위의 알림 마이그레이션을 적용합니다.
 
 ## 생성기 담당자 인계
 
