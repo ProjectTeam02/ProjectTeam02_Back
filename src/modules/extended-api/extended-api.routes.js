@@ -18,7 +18,7 @@ const {
 } = require('@leren/database');
 const passwordReset = require('../auth/password-reset.service')(AppDataSource);
 const notificationSetting = require('../notifications/dto/notificationSetting.dto');
-const { saveNotificationSettings, supportsScheduleReminder } = require('../notifications/notification-settings.repository');
+const { saveNotificationSettings, supportsScheduleReminder, supportsReviewReady } = require('../notifications/notification-settings.repository');
 const { dayRange } = require('../calendar/calendar-date');
 const { completeReviewPlans } = require('../calendar/plan-completion.repository');
 const requestDto = require('./dto/extendedRequest.dto');
@@ -588,7 +588,7 @@ function routes() {
   // 알림 설정 (공식): 아직 저장한 값이 없으면 기본 응답만 반환한다.
   router.get('/users/me/notification-settings', auth, validate(requestDto.empty), asyncHandler(async (req, res) => {
     const setting = await AppDataSource.getRepository(UserSetting).findOneBy({ userId: req.user.sub });
-    return data(res, notificationSetting.response(setting, supportsScheduleReminder(AppDataSource)));
+    return data(res, notificationSetting.response(setting, supportsScheduleReminder(AppDataSource), supportsReviewReady(AppDataSource)));
   }));
   // 보낸 필드만 바꾸고 나머지는 유지한다
   router.patch('/users/me/notification-settings', auth, validate(requestDto.notificationUpdate), asyncHandler(async (req, res) => data(res, await AppDataSource.transaction(async manager => {
@@ -596,7 +596,11 @@ function routes() {
     if (!supportsSchedule && req.body.scheduleReminderEnabled !== undefined) {
       throw AppError.unavailable('학습 일정 알림을 아직 사용할 수 없습니다.');
     }
-    return notificationSetting.response(await saveNotificationSettings(manager, req.user.sub, req.body), supportsSchedule);
+    const supportsReview = supportsReviewReady(manager);
+    if (!supportsReview && req.body.reviewReadyEnabled !== undefined) {
+      throw AppError.unavailable('새 문제 준비 알림을 아직 사용할 수 없습니다.');
+    }
+    return notificationSetting.response(await saveNotificationSettings(manager, req.user.sub, req.body), supportsSchedule, supportsReview);
   }))));
   // 호환 경로: 직업 최초 선택(PATCH /users/me/character-class)과 같은 동작. 정리 이슈에서 삭제 예정
   router.put('/users/me/character/class', auth, validate(userSchema.characterClass), asyncHandler(async (req, res) => data(res, await characterService.select(req.user.sub, req.body.classCode))));

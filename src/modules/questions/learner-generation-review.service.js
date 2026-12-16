@@ -56,6 +56,15 @@ async function reviewGeneratedQuestions(dataSource, { requestId, reviewerId, dec
       SET knowledge_scope = jsonb_set(knowledge_scope, '{learnerReview,reviewDecision}', $2::jsonb)
       WHERE request_id = $1
     `, [requestId, JSON.stringify({ decision, reviewerId, reviewedAt, role })]);
+    // 승인과 함께 발송 대기만 기록합니다. 커밋 후 스케줄러가 수신 동의와 문항 공개 상태를 다시 확인합니다.
+    if (decision === 'APPROVE') {
+      await manager.query(`
+        UPDATE tutor.ai_requests j
+        SET knowledge_scope = jsonb_set(j.knowledge_scope, '{learnerReview,notificationStatus}', '"PENDING"'::jsonb)
+        FROM account.user_settings s
+        WHERE j.request_id = $1 AND j.user_id = s.user_id AND s.review_ready_enabled
+      `, [requestId]);
+    }
     return { requestId, status, questionCount: questions.length };
   });
 }

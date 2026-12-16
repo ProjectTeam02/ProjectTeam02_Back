@@ -27,4 +27,14 @@ function reminderMessage(plan = {}) {
   return { title: 'Leren', body, data, sound: 'default', channelId: 'default' };
 }
 
-module.exports = { reminderMessage };
+function reviewReadyMessage(conceptTitle, originalQuestionId) {
+  const label = planLabel({ conceptTitle });
+  return {
+    title: '새로운 문제가 도착했어요!',
+    body: label ? `요청하신 ${label} 문제가 준비됐어요. 지금 풀어볼까요?` : '요청하신 유사 문항이 준비됐어요. 지금 풀어볼까요?',
+    data: { type: 'REVIEW_READY', originalQuestionId },
+    sound: 'default', channelId: 'default',
+  };
+}
+
+module.exports = { reminderMessage, reviewReadyMessage };
