@@ -44,7 +44,7 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
   const policy = { enabled: true, questionCount: 2, timeoutMs: 15000 };
   function responseFor(input) {
     return { requestId: input.requestId, conceptId: input.concept.conceptId, questions: [1, 2].map(index => ({
-      questionText: `새로운 예비 문항 ${input.requestId} #${index}`,
+      questionText: `새로운 예비 문항 ${input.requestId} ${index === 1 ? '사례 고르기' : '풀이 원리 설명'}`,
       explanation: '개념과 선택지에 대한 공통 해설',
       questionCategory: input.requested.questionCategory, difficulty: input.requested.difficulty,
       learningObjective: input.learningObjectives[0],
@@ -168,12 +168,13 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
   const state = async (base, who, entry) => data(await http(base, who, 'GET', entry.gen)).job;
   const waitFor = (who, entry, status) => eventually(() => state(second, who, entry), job => job?.status === status);
   const linked = requestId => db.getRepository(E.Question).findBy({ generationRequestId: requestId });
-  async function submit(who, attempt) {
+  async function answer(who, attempt) {
     const slot = attempt.answers[0];
-    return data(await http(api, who, 'POST', `/review-attempts/${attempt.reviewAttemptId}/answers`, { body: {
+    return http(api, who, 'POST', `/review-attempts/${attempt.reviewAttemptId}/answers`, { body: {
       submissionId: slot.submissionId, questionId: slot.questionId, choiceId: slot.question.choices[0].choiceId,
-    } }));
+    } });
   }
+  const submit = async (who, attempt) => data(await answer(who, attempt));
   async function exhaust(who, entry) {
     const attempt = data(await http(api, who, 'POST', `${entry.root}/attempts`), 201);
     assert.equal(attempt.answers[0].questionId, entry.reserve.questionId);
@@ -339,6 +340,196 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
     assert.equal((await first.runOnce()).reserved, 0);
   });
 
+  // 같은 원문에서 같은 오답을 고르고 기본 예비 문항을 소진한 두 학습자를 준비한다.
+  async function approvedPair({ privateOnly = false } = {}) {
+    const entry = await fixtures();
+    const owner = await actor(`A-${serial}`);
+    const recipient = await actor(`B-${serial}`);
+    for (const user of [owner, recipient]) {
+      await entry.addWrong(user);
+      await exhaust(user, entry);
+    }
+    // 숫자만 바뀐 변형을 공유 후보로 쓰지 않도록 본문의 풀이 상황을 구분한다.
+    behavior.set(entry.concept.conceptId, input => {
+      const output = responseFor(input);
+      output.questions[0].questionText = '아르바이트 대신 축구를 선택하면 포기하는 가치는 무엇인가요?';
+      output.questions[1].questionText = '한정된 예산으로 도서관을 지을 때 차선의 대안을 비교하는 이유를 고르세요.';
+      return output;
+    });
+    const source = data(await start(api, owner, entry, 'source'), 202).job;
+    await waitFor(owner, entry, 'PENDING_REVIEW');
+    behavior.delete(entry.concept.conceptId);
+    if (privateOnly) await decide(source.requestId);
+    else await review(operator, { requestId: source.requestId, reviewerId: operatorAccount.userId,
+      decision: 'APPROVE', reusable: true, comment: '개인 정보 없는 공용 학습 문항으로 검수' });
+    const ids = (await linked(source.requestId)).map(row => row.questionId).sort();
+    assert.equal(ids.length, 2);
+    return { entry, owner, recipient, source, ids };
+  }
+  const overview = async (user, entry) => data(await http(second, user, 'GET', entry.root));
+  const openReserve = async (user, entry) => data(await http(api, user, 'POST', `${entry.root}/attempts`), 201);
+  async function assignedIds(user, job) {
+    const rows = await operator.query(`
+      SELECT question_id FROM review.reserve_assignments WHERE user_id = $1 AND request_id = $2
+    `, [user.userId, job.requestId]);
+    return rows.map(row => row.question_id).sort();
+  }
+
+  await t.test('공유 승인 문항은 요청한 사람에게만 한 번 배정하고, 생성 호출과 풀이 이력을 분리한다', async () => {
+    const { entry, owner, recipient, source, ids } = await approvedPair();
+    const other = await actor('unassigned');
+    await entry.addWrong(other);
+    await exhaust(other, entry);
+    assert.equal((await overview(recipient, entry)).state, 'EXHAUSTED');
+    const before = started.length;
+    const responses = await Promise.all([
+      start(api, recipient, entry, 'reuse'), start(second, recipient, entry, 'reuse'),
+      start(second, recipient, entry, 'reuse-retry'),
+    ]);
+    const jobs = responses.map(response => data(response, 200).job);
+    const job = jobs[0];
+    assert.notEqual(job.requestId, source.requestId);
+    assert.ok(jobs.every(item => item.requestId === job.requestId && item.status === 'READY' && item.questionCount === 2));
+    assert.deepEqual(await assignedIds(recipient, job), ids);
+    assert.deepEqual(await linked(job.requestId), []);
+    const record = await db.getRepository(E.AiRequest).findOneByOrFail({ requestId: job.requestId });
+    assert.equal(record.inputTokens, 0);
+    assert.equal(record.outputTokens, 0);
+    assert.equal(Number(record.estimatedCost), 0);
+    assert.equal((await state(second, owner, entry)).requestId, source.requestId);
+    assert.equal((await state(api, recipient, entry)).requestId, job.requestId);
+    assert.equal(await state(api, other, entry), null);
+    assert.equal((await overview(other, entry)).preparedCount, 1);
+    assert.equal((await http(second, other, 'POST', `${entry.root}/attempts`)).status, 409);
+    const visible = await overview(recipient, entry);
+    assert.equal(visible.preparedCount, 3);
+    assert.equal(visible.completedCount, 1);
+    assert.ok(visible.nextQuestion.choices.every(choice => !choice.isCorrect && !choice.feedbackText));
+    const solved = [];
+    while (solved.length < ids.length) {
+      const attempt = await openReserve(recipient, entry);
+      const path = `/review-attempts/${attempt.reviewAttemptId}`;
+      solved.push(attempt.answers[0].questionId);
+      assert.equal((await http(second, other, 'GET', path)).status, 404);
+      assert.equal((await answer(other, attempt)).status, 404);
+      assert.equal((await submit(recipient, attempt)).status, 'COMPLETED');
+      assert.equal(data(await http(second, recipient, 'GET', path)).status, 'COMPLETED');
+    }
+    assert.deepEqual(solved.sort(), ids);
+    assert.equal((await overview(recipient, entry)).state, 'EXHAUSTED');
+    assert.equal((await overview(owner, entry)).completedCount, 1);
+    assert.equal(data(await start(api, recipient, entry, 'reuse-retry')).job.requestId, job.requestId);
+    assert.equal(started.length, before);
+    // 새 키로 다시 요청해도 이미 풀었던 두 문항을 돌려주지 않는다.
+    const next = data(await start(second, recipient, entry, 'more'), 202).job;
+    await waitFor(recipient, entry, 'PENDING_REVIEW');
+    assert.notEqual(next.requestId, job.requestId);
+    assert.deepEqual(await assignedIds(recipient, next), []);
+    assert.equal(started.length, before + 1);
+    assert.equal(started.at(-1).input.requested.questionCount, 2);
+  });
+
+  await t.test('3문항 중 공유 2개를 즉시 제공하고 부족한 1개만 생성한 뒤 승인 대기와 합계를 반영한다', async () => {
+    const { entry, owner, recipient, ids } = await approvedPair();
+    const three = await serverFor(makeService(replica, { generator, policy: { ...policy, questionCount: 3 } }));
+    const before = started.length;
+    behavior.set(entry.concept.conceptId, input => {
+      const output = responseFor(input);
+      output.questions = output.questions.slice(0, input.requested.questionCount);
+      output.questions[0].questionText = '무료 행사에 참여할 때에도 기회비용이 생기는 사례는 어느 것인가요?';
+      return output;
+    });
+    const job = data(await start(three, recipient, entry, 'mixed'), 202).job;
+    assert.deepEqual(await assignedIds(recipient, job), ids);
+    const [fresh] = await eventually(() => linked(job.requestId),
+      rows => rows.length === 1 && rows[0].status === 'REVIEW_PENDING');
+    assert.equal(started.length, before + 1);
+    assert.equal(started.at(-1).input.requested.questionCount, 1);
+    const partial = await state(second, recipient, entry);
+    assert.equal(partial.status, 'READY');
+    assert.equal(partial.questionCount, 2);
+    assert.equal(partial.generationRequestId, job.requestId);
+    assert.equal((await state(api, recipient, entry)).requestId, partial.requestId);
+    assert.equal((await overview(recipient, entry)).preparedCount, 3);
+    const solved = [];
+    for (let step = 0; step < 2; step++) {
+      const attempt = await openReserve(recipient, entry);
+      solved.push(attempt.answers[0].questionId);
+      await submit(recipient, attempt);
+    }
+    assert.deepEqual(solved.sort(), ids);
+    assert.equal((await state(api, recipient, entry)).status, 'PENDING_REVIEW');
+    assert.equal((await overview(recipient, entry)).state, 'EXHAUSTED');
+    assert.equal(data(await start(three, recipient, entry, 'mixed-wait')).job.requestId, job.requestId);
+    assert.equal(started.length, before + 1);
+    await decide(job.requestId);
+    const ready = await state(api, recipient, entry);
+    assert.equal(ready.status, 'READY');
+    assert.notEqual(ready.requestId, partial.requestId);
+    assert.equal(ready.requestId, job.requestId);
+    assert.equal(ready.questionCount, 3);
+    const view = await overview(recipient, entry);
+    assert.equal(view.preparedCount, 4);
+    assert.equal(view.completedCount, 3);
+    assert.equal(view.nextQuestion.questionId, fresh.questionId);
+    assert.equal((await overview(owner, entry)).preparedCount, 3);
+  });
+
+  await t.test('공유 문항 배정 후 출처 버전이 바뀌면 목록과 진행 중인 응시 조회·제출을 차단한다', async () => {
+    const { entry, recipient } = await approvedPair();
+    assert.equal(data(await start(api, recipient, entry, 'valid')).job.status, 'READY');
+    const attempt = await openReserve(recipient, entry);
+    await operator.query("UPDATE ai.rag_documents SET version = 'v2' WHERE document_id = $1", [entry.documentId]);
+    assert.equal((await overview(recipient, entry)).preparedCount, 1);
+    assert.equal((await http(second, recipient, 'GET', `/review-attempts/${attempt.reviewAttemptId}`)).status, 404);
+    assert.equal((await answer(recipient, attempt)).status, 404);
+  });
+
+  await t.test('재사용을 철회하면 배정 권한만 사라지고 원래 요청자의 풀이 권한은 유지된다', async () => {
+    const { entry, owner, recipient, source } = await approvedPair();
+    await start(api, recipient, entry, 'before-revoke');
+    const attempt = await openReserve(recipient, entry);
+    await operator.query(`
+      UPDATE tutor.ai_requests SET knowledge_scope =
+        jsonb_set(knowledge_scope, '{learnerReview,reviewDecision,reusable}', 'false'::jsonb)
+      WHERE request_id = $1`, [source.requestId]);
+    assert.equal((await overview(recipient, entry)).preparedCount, 1);
+    assert.equal((await answer(recipient, attempt)).status, 404);
+    assert.equal((await overview(owner, entry)).preparedCount, 3);
+    assert.equal((await state(api, recipient, entry)).questionCount, 0);
+    assert.equal((await start(api, recipient, entry, 'after-revoke')).status, 202);
+    await waitFor(recipient, entry, 'PENDING_REVIEW');
+  });
+
+  await t.test('개인 승인, 출처 변경, 학습 조건 불일치 및 이미 푼 코드의 개정판은 재사용하지 않는다', async () => {
+    const cases = [
+      ['private'], ['changed-source'], ['solved-code'],
+      ['difficulty', { difficulty: 'ADVANCED' }],
+      ['category', { questionCategory: 'COMPARISON' }],
+      ['objective', { learningObjective: '그래프에서 균형 가격을 찾는다' }],
+    ];
+    for (const [reason, change] of cases) {
+      const { entry, recipient, ids } = await approvedPair({ privateOnly: reason === 'private' });
+      if (reason === 'changed-source') {
+        await operator.query("UPDATE ai.rag_documents SET version = 'v2' WHERE document_id = $1", [entry.documentId]);
+      } else if (reason === 'solved-code') {
+        // 문항 ID가 달라도 이미 학습·복습에서 제출한 코드라면 새 콘텐츠로 세지 않는다.
+        for (const [index, solved] of [entry.reserve, entry.original].entries()) {
+          await operator.getRepository(E.Question).update(ids[index], { questionCode: solved.questionCode, version: 2 });
+        }
+      } else if (change) {
+        await operator.getRepository(E.Question).update(ids, change);
+      }
+      const before = started.length;
+      const next = data(await start(api, recipient, entry, reason), 202).job;
+      await waitFor(recipient, entry, 'PENDING_REVIEW');
+      assert.equal(started.length, before + 1, reason);
+      assert.equal(started.at(-1).input.requested.questionCount, 2, reason);
+      assert.deepEqual(await assignedIds(recipient, next), [], reason);
+      assert.equal((await overview(recipient, entry)).preparedCount, 1, reason);
+    }
+  });
+
   await t.test('동의 철회·자료 회수·풀이 완료·오래된 승인에는 알림을 보내지 않는다', async () => {
     let calls = 0;
     const ready = readyService({ dataSource: db, pushClient: { send: async () => { calls++; return []; } } });
@@ -384,6 +575,12 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
       ['duplicate', input => {
         const output = responseFor(input);
         output.questions[0].questionText = '  기존  reserve 문항 ';
+        return output;
+      }, 'DUPLICATE_GENERATED_QUESTION'],
+      ['numbers-only', input => {
+        const output = responseFor(input);
+        output.questions[0].questionText = '가격이 1,000원 오르면 수요량이 어떻게 변하나요?';
+        output.questions[1].questionText = '가격이 2000원 오르면 수요량이 어떻게 변하나요 ?';
         return output;
       }, 'DUPLICATE_GENERATED_QUESTION'],
       ['network', () => { throw new Error('fixture transport failure'); }, 'GENERATOR_OUTCOME_UNKNOWN'],
