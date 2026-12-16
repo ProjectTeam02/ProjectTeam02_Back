@@ -38,6 +38,7 @@ import { ReviewItem } from './review/review-items.entity';
 import { ReviewMission } from './review/review-missions.entity';
 import { ReviewAttempt } from './review/review-attempts.entity';
 import { ReviewSubmission } from './review/review-submissions.entity';
+import { ReserveAssignment } from './review/reserve-assignments.entity';
 import { StudyPlan } from './review/study-plans.entity';
 import { AiConversation } from './ai/ai-conversations.entity';
 import { AiMessage } from './ai/ai-messages.entity';
@@ -85,6 +86,7 @@ export const entities = [
   ReviewMission,
   ReviewAttempt,
   ReviewSubmission,
+  ReserveAssignment,
   StudyPlan,
   AiConversation,
   AiMessage,
@@ -133,6 +135,7 @@ export {
   ReviewMission,
   ReviewAttempt,
   ReviewSubmission,
+  ReserveAssignment,
   StudyPlan,
   AiConversation,
   AiMessage,

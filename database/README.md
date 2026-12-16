@@ -135,8 +135,11 @@ AI 서버 설정: `DATABASE_URL`은 `ai_user` 계정, `VECTOR_STORE_SCHEMA=ai` (
 | — | `ClassDefaultCostume` | 직업 기본 한벌옷: `character_classes.default_item_id`(필수, FK) 추가, 기본 한벌옷 3개(`WARRIOR/MAGE/ARCHER_DEFAULT_OUTFIT`, 판매 안 함) 생성, 기존 사용자 지급·빈 장착 채움, `costumes.is_default` 삭제 |
 | — | `DropUnusedTables` | 미사용 빈 테이블 6개 삭제 (2026-12-13 운영 사용 통계·코드 참조 확인): `legacy_equipped_costumes`(#139 보관함), `glossary_terms`·`concept_terms`(용어), `badges`·`user_badges`(배지), `ai_user_memories`(장기 메모리) + Enum `ai_memory_type`·`ai_memory_status`. 행이 하나라도 있으면 삭제하지 않고 중단. down은 같은 구조의 빈 테이블을 다시 만듦 |
 | — | `StudyPlanCreateKey` | `review.study_plans`에 선택적 `create_key`·`create_hash`와 사용자별 부분 유니크 인덱스를 추가한다. 기존 행은 두 값 모두 NULL이다. |
+| — | `ReserveAssignments` | `review.reserve_assignments`에 재사용을 승인한 문항의 배정 이력을 저장한다. 사용자·문항 버전별로 한 번만 배정한다. `app_user`는 조회와 추가만 가능하며 배정 기록이 있으면 마이그레이션 되돌리기를 중단한다. |
 
 ## 서비스 코드에서 지킬 규칙 (DB 제약으로 강제 불가)
+
+- `review.reserve_assignments.request_id`는 배정받는 사용자의 추가 요청이어야 한다. 원래 생성 이력은 `content.questions.generation_request_id`에 유지한다. 배정 후에도 승인 상태·재사용 허용 여부·출처 유효성을 확인한다.
 
 - 일정 생성 API를 배포하기 전에 `npm run db:migrate`를 실행한다. 같은 일정의 재전송에는 같은 UUID v4를 `Idempotency-Key`로 보내고, 같은 내용이라도 새 등록이면 다른 키를 보낸다. 수정·소프트 삭제 시 생성 키와 최초 요청 해시는 유지한다. 앱을 되돌릴 때도 키를 보존하려면 열을 유지한다.
 - `user_growth`·`user_wallets`, `review_items.wrong_count`·`last_answer_result`는 원장·제출 기록과 **같은 트랜잭션**에서만 갱신

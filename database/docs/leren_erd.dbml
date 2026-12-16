@@ -1026,6 +1026,18 @@ Table review.review_submissions {
   }
 }
 
+Table review.reserve_assignments {
+  user_id uuid [not null, ref: > account.users.user_id]
+  question_id uuid [not null, ref: > content.questions.question_id, note: '검수 후 배정한 문항 버전']
+  request_id uuid [not null, ref: > tutor.ai_requests.request_id, note: '배정받는 사용자의 추가 요청']
+  assigned_at timestamptz [not null, default: `now()`]
+  indexes {
+    (user_id, question_id) [pk]
+    request_id [name: 'reserve_assignments_request_id_idx']
+    question_id [name: 'reserve_assignments_question_id_idx']
+  }
+}
+
 // =====================================================================
 // 7. 학습 일정  (API: /study-plans, /calendar)
 // =====================================================================
@@ -1292,6 +1304,7 @@ TableGroup review_plan [color: #B5475B] {
   review.review_missions
   review.review_attempts
   review.review_submissions
+  review.reserve_assignments
   review.study_plans
 }
 TableGroup ai_tutor [color: #4A4A4A] {

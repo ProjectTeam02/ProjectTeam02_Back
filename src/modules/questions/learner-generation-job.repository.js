@@ -1,5 +1,6 @@
 const { AiRequest, Question } = require('@leren/database');
 const { In } = require('typeorm');
+const { randomUUID } = require('node:crypto');
 
 const marker = 'learnerReview';
 const scope = job => job?.knowledgeScope?.[marker];
@@ -36,14 +37,17 @@ async function recordAlias(manager, job, key) {
   `, [job.requestId, key]);
 }
 
-async function reserve(manager, { userId, conceptId, originalQuestionId, key, timeoutMs }) {
+async function reserve(manager, { userId, conceptId, originalQuestionId, key, timeoutMs, reuseCount, generateCount, wrongChoiceKey }) {
+  // 부분 배정은 기존 앱에서 먼저 전달된 문항과 후속 승인분을 구별할 고유 ID를 유지한다.
+  const assignmentBatchId = reuseCount && generateCount ? randomUUID() : undefined;
   const [row] = await manager.query(`
     INSERT INTO tutor.ai_requests (user_id, request_type, status, model_tier, idempotency_key, knowledge_scope)
     VALUES ($1, 'QUESTION_GEN', 'RESERVED', 'BASIC', $2,
       jsonb_build_object('learnerReview', $3::jsonb || jsonb_build_object(
         'expiresAt', clock_timestamp() + ($4::integer * interval '1 millisecond'))))
     RETURNING request_id
-  `, [userId, key, JSON.stringify({ conceptId, originalQuestionId, aliases: [] }), timeoutMs]);
+  `, [userId, key, JSON.stringify({ conceptId, originalQuestionId, aliases: [], reuseCount, generateCount,
+    wrongChoiceKey, assignmentBatchId }), timeoutMs]);
   return jobs(manager).findOneByOrFail({ requestId: row.request_id });
 }
 
@@ -97,6 +101,7 @@ function fail(manager, requestId, errorCode) {
 function complete(manager, job, questionSources) {
   return jobs(manager).update({ requestId: job.requestId, status: 'RESERVED' }, {
     status: 'SUCCEEDED', completedAt: () => 'clock_timestamp()',
+    ...(scope(job).generateCount === 0 && { inputTokens: 0, outputTokens: 0, estimatedCost: '0' }),
     knowledgeScope: { ...job.knowledgeScope, [marker]: { ...scope(job), questionSources } },
   });
 }
