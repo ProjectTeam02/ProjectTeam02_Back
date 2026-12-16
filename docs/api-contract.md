@@ -13,6 +13,9 @@
 | --- | --- | --- |
 | Auth | POST | `/api/v1/auth/signup`, `/login`, `/refresh`, `/logout`, `/kakao` |
 | Users | GET/PATCH | `/api/v1/users/me`, `/api/v1/users/me/notifications` |
+| Notifications | GET/PATCH | `/api/v1/users/me/notification-settings` |
+| Notifications | PUT, DELETE | `/api/v1/users/me/devices`, `/api/v1/users/me/devices/{deviceUuid}` |
+| Notifications | POST | `/api/v1/users/me/devices/test-push` · [등록된 기기 한 대로 테스트 알림 발송](api-integration-guide.md#테스트-알림) |
 | Tutor | GET/POST | `/api/v1/tutor/conversations`, `/api/v1/tutor/messages`, `/api/v1/tutor/usage`, `/api/v1/tutor/personalization` |
 | Tutor | PATCH | `/api/v1/tutor/conversations/{id}` — [내 대화 제목 변경](api-integration-guide.md#대화-제목) |
 | Quiz | GET/POST | `/api/v1/quizzes/generate`, `/api/v1/quizzes/{id}/submit` |

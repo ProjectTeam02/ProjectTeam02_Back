@@ -19,6 +19,7 @@
 | GET | `/api/v1/quizzes/generate` | PARTIAL | `quiz.routes.js` | `quiz.controller.js` | 승인 문제 조회, 정답 비노출 | TypeORM `questions`/`question_choices` | 승인 문제가 없는 환경에서 404 확인 | 학습 진도/AI 생성 정책과 승인 데이터 필요 |
 | POST | `/api/v1/quizzes/{id}/submit` | PARTIAL | `quiz.routes.js` | `quiz.controller.js` | 채점 트랜잭션, attempt/idempotency 중복 방지 | TypeORM `learning_attempts`/`question_submissions` | schema 및 중복 단위 테스트 통과 | EXP/Gold ledger 실제 ERD 연결 및 승인 문제 fixture 필요 |
 | PATCH | `/api/v1/users/me/notifications` | IMPLEMENTED | `user.routes.js` | `user.controller.js` | 본인 알림 설정 upsert | TypeORM `user_settings` | 설정 변경 smoke 통과 | 없음 |
+| POST | `/api/v1/users/me/devices/test-push` | IMPLEMENTED | `device.routes.js` | 라우터에서 호출 | `device.service.js`가 본인의 등록 기기 한 대에 발송 | TypeORM `user_devices` | `devices.test.js`, `push-reminder-postgres.test.js`에서 Expo 대체 | 배포 후 기기 수신 확인 |
 
 ## 이미 구현되어 유지한 API
 

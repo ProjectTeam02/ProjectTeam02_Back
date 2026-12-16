@@ -9,8 +9,8 @@ const { issueAccessToken } = require('../src/common/utils/token.util');
 const request = require('../src/modules/devices/dto/deviceRequest.dto');
 const listenTestServer = require('./helpers/listen-test-server');
 
-// E-1 기기(푸시 토큰) 등록·해제 API와 로그아웃 시 기기 비활성화
-const ids = Object.fromEntries(['user', 'other', 'session', 'otherSession'].map(name => [name, crypto.randomUUID()]));
+// 기기 등록·해제, 로그아웃 시 비활성화와 로그인한 계정의 테스트 푸시를 검증한다.
+let ids;
 const TOKEN = 'ExponentPushToken[abcDEF123_-xyz]';
 const originalSecret = env.jwtAccessSecret;
 let server;
@@ -52,6 +52,8 @@ function repository(entity) {
 
 test.beforeEach(async () => {
   env.jwtAccessSecret = 'devices-test-secret';
+  // 발송 간격을 계정별로 제한하므로 각 시나리오마다 새 세션과 계정을 쓴다.
+  ids = Object.fromEntries(['user', 'other', 'session', 'otherSession'].map(name => [name, crypto.randomUUID()]));
   tables = new Map([
     [User, [{ userId: ids.user }, { userId: ids.other }]],
     [UserSession, [ids.user, ids.other].map((userId, index) => ({ userId, sessionId: index ? ids.otherSession : ids.session, revokedAt: null, expiresAt: new Date(Date.now() + 60000) }))],
@@ -82,7 +84,7 @@ async function call(method, path, body, userId = ids.user) {
     method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
-  return { status: response.status, body: await response.json() };
+  return { status: response.status, body: await response.json(), retryAfter: response.headers.get('Retry-After') };
 }
 const register = (body, userId) => call('PUT', '/users/me/devices', body, userId);
 const valid = { deviceUuid: 'install-1', platform: 'ANDROID', notificationPermission: true, pushToken: TOKEN, appVersion: '1.0.0' };
@@ -163,4 +165,129 @@ test('인증 필수, Swagger에 두 경로가 있다', async () => {
   assert.ok(spec.paths['/api/v1/users/me/devices'].put);
   assert.ok(spec.paths['/api/v1/users/me/devices/{deviceUuid}'].delete);
   assert.deepEqual(spec.components.schemas.DeviceRegisterRequest.required, ['deviceUuid', 'platform', 'notificationPermission']);
+});
+
+test.describe('이 기기에 테스트 알림 보내기', () => {
+  const path = '/users/me/devices/test-push';
+  const payload = () => ({ deviceUuid: valid.deviceUuid, testId: crypto.randomUUID() });
+  const send = (body = payload(), userId) => call('POST', path, body, userId);
+  let sent;
+  let expo;
+
+  test.beforeEach(() => {
+    // 로컬 Express 요청만 통과시키고 Expo를 포함한 모든 외부 발송은 가짜 응답으로 대체한다.
+    const localFetch = globalThis.fetch;
+    sent = [];
+    expo = () => Response.json({ data: [{ status: 'ok', id: 'ticket' }] });
+    test.mock.method(globalThis, 'fetch', async (url, options) => {
+      if (url.startsWith(base + '/')) return localFetch(url, options);
+      sent.push(JSON.parse(options.body));
+      return expo();
+    });
+  });
+
+  test('인증과 UUID v4가 필요하고 다른 수신자·문구·추가 필드·쿼리를 허용하지 않는다', async () => {
+    const spec = await (await fetch(base + '/api-docs.json')).json();
+    assert.ok(spec.paths['/api/v1' + path].post);
+    assert.deepEqual(spec.components.schemas.DeviceTestPushRequest.required, ['deviceUuid', 'testId']);
+    assert.equal((await fetch(base + '/api/v1' + path, { method: 'POST' })).status, 401);
+    await register(valid);
+    for (const extra of [
+      { deviceUuid: undefined }, { deviceUuid: 'has space' }, { deviceUuid: 'x'.repeat(101) },
+      { testId: undefined }, { testId: 'bad' }, { testId: '09876543-2100-1000-a000-0123456789ab' },
+      { testId: ' ' + crypto.randomUUID() }, { pushToken: TOKEN }, { userId: ids.other },
+      { title: '외부 제목' }, { body: '외부 문구' }, { to: TOKEN }, { data: { type: 'LEARNING_REMINDER' } },
+    ]) {
+      const result = await send({ ...payload(), ...extra });
+      assert.equal(result.status, 422);
+      assert.equal(result.body.code, 'VALIDATION_ERROR');
+    }
+    assert.equal((await call('POST', path + '?other=1', payload())).status, 422);
+    assert.equal(sent.length, 0);
+    assert.equal((await send()).status, 200, '검증 실패로 정상 요청의 기회를 소비하지 않는다');
+  });
+
+  test('현재 계정의 지정한 한 기기로만 고정 문구를 보내고 접수 결과만 반환한다', async () => {
+    const otherToken = 'ExpoPushToken[other]';
+    await register({ ...valid, pushToken: otherToken }, ids.other);
+    await register({ ...valid, deviceUuid: 'install-2', pushToken: 'ExpoPushToken[second]' });
+    await register(valid);
+    const input = payload();
+    const result = await send(input);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, { success: true, data: { accepted: true, testId: input.testId } });
+    assert.deepEqual(sent, [[{
+      to: TOKEN, title: '테스트 알림이 도착했어요!', body: '이 알림을 눌러 수신을 확인해 주세요.',
+      channelId: 'default', sound: 'default', ttl: 60, data: { type: 'TEST_PUSH', testId: input.testId },
+    }]]);
+    const blocked = await send({ ...payload(), deviceUuid: 'install-2' });
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.body.code, 'RATE_LIMITED');
+    assert.ok(Number(blocked.retryAfter) > 0 && Number(blocked.retryAfter) <= 15);
+    assert.equal(sent.length, 1);
+    assert.equal((await send(payload(), ids.other)).status, 200, '다른 계정의 요청은 별도로 제한한다');
+    assert.deepEqual(sent[1].map(message => message.to), [otherToken]);
+  });
+
+  for (const [reason, changes] of [
+    ['다른 계정 소유', null], ['비활성화', { isActive: false }],
+    ['권한 거부', { notificationPermission: false }], ['토큰 미등록', { pushToken: null }],
+    ['잘못된 토큰이 저장된', { pushToken: 'bad' }],
+  ]) {
+    test(reason + ' 기기는 발송하지 않고 동일한 오류를 반환한다', async () => {
+      await register(valid, changes ? ids.user : ids.other);
+      if (changes) Object.assign(devices()[0], changes);
+      const result = await send();
+      assert.equal(result.status, 409);
+      assert.equal(result.body.code, 'PUSH_DEVICE_NOT_READY');
+      assert.equal(sent.length, 0);
+    });
+  }
+
+  for (const [reason, reply] of [
+    ['시간 초과', () => { throw new DOMException(TOKEN, 'TimeoutError'); }],
+    ['응답 누락', () => Response.json({ data: [] })],
+    ['발송 거절', () => Response.json({ data: [{ status: 'error', message: TOKEN, details: { error: 'InvalidCredentials' } }] })],
+  ]) {
+    test('Expo ' + reason + ' 시 접수로 처리하지 않고 토큰을 유지한다', async () => {
+      await register(valid);
+      expo = reply;
+      const result = await send();
+      assert.equal(result.status, 503);
+      assert.equal(result.body.code, 'PUSH_SEND_FAILED');
+      assert.equal(JSON.stringify(result.body).includes(TOKEN), false);
+      assert.equal(sent.length, 1);
+      assert.equal(devices()[0].pushToken, TOKEN);
+      assert.equal(devices()[0].isActive, true);
+    });
+  }
+
+  test('기기 조회 중 DB 연결 오류를 발송 오류와 구분한다', async () => {
+    test.mock.method(AppDataSource, 'getRepository', entity => {
+      if (entity === UserDevice) throw Object.assign(new Error(), { code: 'ECONNREFUSED' });
+      return repository(entity);
+    });
+    const result = await send();
+    assert.equal(result.status, 503);
+    assert.equal(result.body.code, 'SERVICE_UNAVAILABLE');
+    assert.equal(sent.length, 0);
+  });
+
+  for (const renewed of [false, true]) {
+    test('DeviceNotRegistered 응답 시 ' + (renewed ? '갱신된 토큰을 보호한다' : '해당 토큰만 비활성화한다'), async () => {
+      await register(valid);
+      const nextToken = 'ExpoPushToken[renewed]';
+      expo = () => {
+        // 발송과 Expo 응답 사이에 기기 토큰이 바뀌어도 새 토큰은 유효하다.
+        if (renewed) devices()[0].pushToken = nextToken;
+        return Response.json({ data: [{ status: 'error', details: { error: 'DeviceNotRegistered' } }] });
+      };
+      const result = await send();
+      assert.equal(result.status, 409);
+      assert.equal(result.body.code, 'PUSH_DEVICE_NOT_READY');
+      assert.equal(sent[0][0].to, TOKEN);
+      assert.equal(devices()[0].pushToken, renewed ? nextToken : null);
+      assert.equal(devices()[0].isActive, renewed);
+    });
+  }
 });
