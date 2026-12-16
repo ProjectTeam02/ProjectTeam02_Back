@@ -12,6 +12,7 @@ const FastApiClient = require('../../clients/fastapi.client');
 const env = require('../../config/env');
 const quotaService = require('./quota.service');
 const conversationDto = require('./dto/conversationResponse.dto');
+const conversationRepo = require('./repositories/conversation.repository');
 const messageDto = require('./dto/tutorResponse.dto');
 const aiRequestDto = require('./dto/aiInternalRequest.dto');
 const aiResponseDto = require('./dto/aiInternalResponse.dto');
@@ -177,7 +178,19 @@ function tutorService(dataSource = AppDataSource, aiClient = new FastApiClient()
     async listConversations(userId, { skip, take, page, pageSize }) {
       const repo = repoFor(AiConversation);
       const [items, total] = await repo.findAndCount({ where: { userId }, order: { updatedAt: 'DESC' }, skip, take });
-      return conversationDto.list({ items, total }, { page, pageSize });
+      const firstQuestions = await conversationRepo.firstQuestions(dataSource.manager, userId, items);
+      return conversationDto.list({ items, total, firstQuestions }, { page, pageSize });
+    },
+    async renameConversation(userId, conversationId, { title }) {
+      return dataSource.transaction(async manager => {
+        // 수정 조건에 소유자를 포함한다. 없는 방과 타인 방은 같은 404로 처리한다.
+        // 제목 변경만으로 목록 위치가 바뀌지 않도록 마지막 대화 시각을 그대로 유지한다.
+        const result = await repoFor(AiConversation, manager).update(
+          { userId, conversationId }, { title, updatedAt: () => '"updated_at"' },
+        );
+        if (!result.affected) throw AppError.notFound('대화방을 찾을 수 없습니다.');
+        return conversationDto.conversation(await ownedConversation(userId, conversationId, manager));
+      });
     },
     async messages(userId, conversationId, { skip, take, page, pageSize }) {
       await ownedConversation(userId, conversationId);

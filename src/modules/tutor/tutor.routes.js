@@ -17,6 +17,7 @@ const router = express.Router();
 router.use(auth);
 router.post('/conversations', validate(schema.conversation), controller.createConversation);
 router.get('/conversations', validate(schema.list), paginationMiddleware, controller.listConversations);
+router.patch('/conversations/:id', validate(schema.renameConversation), controller.renameConversation);
 router.get('/conversations/:id/messages', validate(schema.messages), paginationMiddleware, controller.messages);
 router.post('/messages', validate(schema.message), controller.sendMessage);
 router.get('/usage', controller.usage);

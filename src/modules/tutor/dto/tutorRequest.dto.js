@@ -1,7 +1,7 @@
 /**
  * AI 튜터 요청 데이터 형식 파일
  * 대상: POST /tutor/conversations, GET /tutor/conversations, GET /tutor/conversations/:id/messages,
- *       POST /tutor/messages
+ *       PATCH /tutor/conversations/:id, POST /tutor/messages
  * 백엔드 작업: 앱 요청값을 검사·정규화해서 Service에 넘긴다.
  * 주의: 허용하지 않은 필드는 거절한다(422). context·knowledgeScope는 AI 서버 계약
  *       (ProjectTeam02_AI app/schemas/tutor.py TutorLearningContext·TutorKnowledgeScope)과 같은 키만 받는다.
@@ -11,6 +11,9 @@
  *   contextTopicId    uuid
  *   contextStageId    uuid
  *   contextConceptId  uuid
+ *
+ * 제목 수정 Body
+ *   title             한 줄 문자열 1~100자 (필수)
  *
  * 질문 전송 Body
  *   conversationId    uuid (필수)
@@ -30,6 +33,7 @@ const AppError = require('../../../common/errors/AppError');
 const f = require('../../../common/dto/fields');
 
 const LIMITS = Object.freeze({
+  title: 100,
   question: 4000,
   clientMessageId: 100,
   idempotencyKey: 100,
@@ -47,6 +51,16 @@ function parseConversation(body) {
     contextStageId: f.optionalUuid(value.contextStageId || value.stageId, 'stageId'),
     contextConceptId: f.optionalUuid(value.contextConceptId || value.conceptId, 'conceptId'),
   };
+}
+
+// 소유자와 대화 ID는 로그인 정보와 경로에서만 받는다. 제목은 목록과 화면 상단에 한 줄로 표시한다.
+function parseConversationTitle(body) {
+  const value = f.onlyKeys(f.object(body, 'body'), ['title'], 'body');
+  const title = f.string(value.title, 'title', LIMITS.title);
+  if (/[\p{Cc}\p{Zl}\p{Zp}\p{Cs}]/u.test(value.title)) {
+    throw AppError.validation('대화 제목은 줄바꿈과 제어 문자 없이 한 줄로 입력해 주세요.');
+  }
+  return { title };
 }
 
 function parseContext(value) {
@@ -114,5 +128,5 @@ function parseConversationId(params) {
 
 module.exports = {
   LIMITS, ENTRY_POINTS, MODEL_TIERS,
-  parseConversation, parseMessage, parseListQuery, parseConversationId, parseIdempotencyKey,
+  parseConversation, parseConversationTitle, parseMessage, parseListQuery, parseConversationId, parseIdempotencyKey,
 };

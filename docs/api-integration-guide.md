@@ -41,7 +41,7 @@ Authorization: Bearer <accessToken>
 Content-Type: application/json
 ```
 
-생성된 `data.id`를 이후 메시지 요청의 `conversationId`로 사용한다.
+생성된 `data.conversationId`를 이후 메시지 요청의 `conversationId`로 사용한다.
 
 ```http
 POST /api/v1/tutor/messages
@@ -51,6 +51,20 @@ Content-Type: application/json
 ```
 
 FastAPI 호출 계약은 `src/clients/fastapi.client.js`와 `docs/api-contract.md`를 기준으로 한다. FastAPI timeout 또는 연결 실패는 Backend에서 503으로 변환한다.
+
+### 대화 제목
+
+`GET /api/v1/tutor/conversations`의 `data.items[].title`에는 사용자가 정한 제목이 담긴다. 지정한 제목이 없는 기존 대화도 첫 사용자 질문을 한 줄로 정리해 반환한다. 100자를 넘으면 앞 99자에 말줄임표를 붙인다. 질문도 없는 대화는 `null`이다.
+
+```http
+PATCH /api/v1/tutor/conversations/{id}
+Authorization: Bearer <accessToken>
+Content-Type: application/json
+
+{"title":"화폐의 세 가지 기능"}
+```
+
+경로의 `{id}`는 목록의 `conversationId`다. 제목만 한 줄로 전달하며 양쪽 공백 제거 후 1~100자여야 한다. 성공하면 HTTP 200과 함께 변경한 대화 객체를 `data`로 반환한다. 제목 변경은 마지막 대화 시각, 질문 횟수, 메시지에 영향을 주지 않는다. 다른 계정의 대화와 없는 대화는 동일하게 404를 반환한다. 잘못된 UUID, 빈 제목, 제어 문자, 줄바꿈, 추가 필드는 422로 거절한다.
 
 ## 퀴즈 제출
 

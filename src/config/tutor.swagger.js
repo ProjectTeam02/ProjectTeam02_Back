@@ -3,6 +3,7 @@
  * 기준: src/modules/tutor/dto/*.dto.js (요청 검사·응답 필드가 바뀌면 같이 고친다)
  */
 const { MISCONCEPTIONS, ACTIONS, PRIORITIES, MAX_EVIDENCE } = require('../modules/tutor/dto/tutorMetadata.dto');
+const { LIMITS } = require('../modules/tutor/dto/tutorRequest.dto');
 const uuid = { type: 'string', format: 'uuid' };
 const nullableUuid = { ...uuid, nullable: true };
 const dateTime = { type: 'string', format: 'date-time' };
@@ -23,12 +24,19 @@ const schemas = {
     type: 'object', additionalProperties: false,
     properties: { entryPoint, contextTopicId: uuid, contextStageId: uuid, contextConceptId: uuid },
   },
+  TutorConversationTitleRequest: {
+    type: 'object', required: ['title'], additionalProperties: false,
+    properties: { title: { type: 'string', minLength: 1, maxLength: LIMITS.title,
+      description: '앞뒤 공백을 제외한 한 줄 제목. 줄바꿈과 제어 문자는 사용할 수 없습니다.', example: '화폐의 세 가지 기능' } },
+  },
   TutorConversation: {
     type: 'object', required: ['conversationId', 'status', 'createdAt', 'updatedAt'],
     properties: {
       conversationId: uuid, entryPoint: { ...entryPoint, nullable: true },
       contextTopicId: nullableUuid, contextStageId: nullableUuid, contextConceptId: nullableUuid,
-      title: { type: 'string', nullable: true }, status: { type: 'string', enum: ['ACTIVE', 'ARCHIVED'] },
+      title: { type: 'string', maxLength: LIMITS.title, nullable: true,
+        description: '지정한 제목. 목록에서는 제목이 없으면 첫 질문을 한 줄로 표시하고, 질문도 없으면 null입니다.' },
+      status: { type: 'string', enum: ['ACTIVE', 'ARCHIVED'] },
       createdAt: dateTime, updatedAt: dateTime,
     },
   },
@@ -147,6 +155,16 @@ const paths = {
     get: {
       tags: ['AI Tutor'], security: bearer, summary: '대화방 목록 (최근 대화 순)', parameters: [page, pageSize],
       responses: { 200: ok('목록 조회', { type: 'object', properties: { items: { type: 'array', items: ref('TutorConversation') }, ...pageFields } }), 401: error, 422: error },
+    },
+  },
+  '/api/v1/tutor/conversations/{id}': {
+    patch: {
+      tags: ['AI Tutor'], security: bearer, summary: '내 대화 제목 변경',
+      description: '마지막 대화 시각과 질문 한도를 유지하며 제목만 변경합니다.',
+      parameters: [{ name: 'id', in: 'path', required: true, schema: uuid }],
+      requestBody: { required: true, content: { 'application/json': { schema: ref('TutorConversationTitleRequest') } } },
+      responses: { 200: ok('제목 변경 성공', ref('TutorConversation')), 401: error,
+        404: { ...error, description: '존재하지 않거나 본인 소유가 아닌 대화' }, 422: error, 503: error },
     },
   },
   '/api/v1/tutor/conversations/{id}/messages': {

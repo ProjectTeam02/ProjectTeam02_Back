@@ -98,6 +98,7 @@ Repository / Client → PostgreSQL / FastAPI / Kakao
 
 - `POST /api/v1/tutor/conversations`
 - `GET /api/v1/tutor/conversations`
+- `PATCH /api/v1/tutor/conversations/:id` — 내 대화 제목 변경
 - `GET /api/v1/tutor/conversations/:id/messages`
 - `POST /api/v1/tutor/messages`
 - `GET /api/v1/tutor/usage`

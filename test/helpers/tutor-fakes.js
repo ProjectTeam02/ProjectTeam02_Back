@@ -68,6 +68,15 @@ function fakeDataSource({
     getRepository: repo,
     async query(sql, parameters = []) {
       if (/pg_advisory_xact_lock/i.test(sql)) return [];
+      if (/FROM\s+tutor\.ai_conversations c\s+CROSS JOIN LATERAL/i.test(sql)) {
+        const [userId, ids] = parameters;
+        const rooms = tables.get(AiConversation).filter(room => room.userId === userId && ids.includes(room.conversationId));
+        return rooms.flatMap(({ conversationId }) => {
+          const first = tables.get(AiMessage).filter(row => row.conversationId === conversationId && row.role === 'USER')
+            .sort((a, b) => a.sequenceNo - b.sequenceNo)[0];
+          return first ? [{ conversation_id: conversationId, content: first.content }] : [];
+        });
+      }
       if (/FROM\s+ai\.rag_documents/i.test(sql)) {
         const ids = parameters[0] || [];
         return approvedDocuments.filter(row => ids.includes(row.document_id));
