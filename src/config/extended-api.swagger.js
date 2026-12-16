@@ -61,7 +61,9 @@ const notificationSettingsResponse = { description: '알림 설정', content: { 
 // 실제로 나오는 응답 코드만 남긴다 (secure()는 공통 코드를 모두 붙이므로)
 const only = (operation, codes) => ({ ...operation, responses: Object.fromEntries(Object.entries(operation.responses).filter(([code]) => codes.includes(Number(code)))) });
 
-const reviewObject = properties => ({ type: 'object', required: Object.keys(properties), properties });
+const reviewObject = (properties, optional = {}) => ({
+  type: 'object', required: Object.keys(properties), properties: { ...properties, ...optional },
+});
 const reviewRef = name => ({ $ref: `#/components/schemas/${name}` });
 const reviewResponse = (description, data) => ({
   description,
@@ -141,6 +143,8 @@ module.exports = {
       status: { type: 'string', enum: ['ACCEPTED', 'GENERATING', 'PENDING_REVIEW', 'READY', 'FAILED'] },
       questionCount: reviewCount, failureCode: { type: 'string', nullable: true },
       requestedAt: reviewTimestamp, generationCompletedAt: { ...reviewTimestamp, nullable: true },
+    }, {
+      generationRequestId: { ...reviewId, description: '부분 배정분만 준비된 GET 응답에서 사용자의 실제 생성 작업 ID. 이때 requestId는 배정 묶음 ID입니다.' },
     }),
     LearnerGenerationStatus: reviewObject({
       job: { type: 'object', nullable: true, allOf: [reviewRef('LearnerGenerationJob')] },
@@ -267,13 +271,13 @@ module.exports = {
           name: 'Idempotency-Key', in: 'header', required: true,
           schema: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[!-~]+$' },
         }], undefined, {
-          200: reviewResponse('본인의 기존 작업을 반환', reviewRef('LearnerGenerationStatus')),
+          200: reviewResponse('전량 재사용으로 즉시 준비되었거나 본인의 기존 작업을 반환', reviewRef('LearnerGenerationStatus')),
           202: reviewResponse('서버에 예약한 작업을 반환', reviewRef('LearnerGenerationStatus')),
           404: originalNotFound,
           409: { ...error, description: '예비 문항이 소진되지 않았거나 승인 근거·학습 목표가 없음' },
           503: { ...error, description: '생성기 또는 정책 미설정, 또는 서버가 일시적으로 처리할 수 없음' },
         }), [200, 202, 401, 404, 409, 422, 503]),
-        description: '명시적 요청만 처리합니다. 본문과 쿼리는 생략합니다. 생성 완료와 사람 검수 완료를 구분합니다.',
+        description: '명시적 요청만 처리합니다. 본문과 쿼리는 생략합니다. 재사용 승인 문항을 먼저 배정하고 부족분만 생성합니다. 202에서도 풀 수 있는 배정분이 있으면 READY입니다. 소진 후 나머지 검수 상태를 다시 조회하세요.',
       },
     },
     '/api/v1/reviews/attempts': {
