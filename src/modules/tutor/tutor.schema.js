@@ -14,6 +14,10 @@ function conversation({ body }) {
   return { body: request.parseConversation(body) };
 }
 
+function renameConversation({ params, body }) {
+  return { params: request.parseConversationId(params), body: request.parseConversationTitle(body) };
+}
+
 function list({ query }) {
   return { query: request.parseListQuery(query) };
 }
@@ -34,4 +38,4 @@ function personalization({ query }) {
   };
 }
 
-module.exports = { message, conversation, list, messages, personalization };
+module.exports = { message, conversation, renameConversation, list, messages, personalization };

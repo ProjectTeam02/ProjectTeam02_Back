@@ -126,11 +126,11 @@ test('Tutor HTTP user isolation with PostgreSQL and a loopback FastAPI mock', { 
     });
   }
 
-  async function request(path, user, body) {
+  async function request(path, user, body, method = body ? 'POST' : 'GET') {
     const headers = user ? { Authorization: `Bearer ${user.token}` } : {};
     if (body) headers['Content-Type'] = 'application/json';
     const response = await fetch(baseUrl + path, {
-      method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
+      method, headers, body: body && JSON.stringify(body),
     });
     return { status: response.status, body: await response.json() };
   }
@@ -206,6 +206,31 @@ test('Tutor HTTP user isolation with PostgreSQL and a loopback FastAPI mock', { 
     const foreignAttempt = await ask(owner, 'foreign-attempt', { context: { conceptCode, attemptId: other.learning.attemptId } });
     assert.equal(foreignAttempt.status, 404);
     assert.deepEqual(foreignAttempt, await ask(owner, 'missing-attempt', { context: { conceptCode, attemptId: randomUUID() } }));
+    assert.deepEqual(await observedWrites(), before);
+  });
+
+  await t.test('첫 질문으로 표시한 대화 제목은 소유자만 변경하며 대화 순서·메시지·질문 한도는 보존한다', async () => {
+    const before = await observedWrites();
+    const quota = await request('/usage', owner);
+    const list = async user => (await request('/conversations', user)).body.data.items;
+    const [room] = await list(owner);
+    assert.equal(room.title, 'OWN_A-question');
+    assert.equal((await list(empty))[0].title, null);
+    const patch = (user, body, id = owner.room) => request(`/conversations/${id}`, user, body, 'PATCH');
+    const body = { title: '  화폐의 세 가지 기능  ' };
+    assert.equal((await patch(null, body)).status, 401);
+    assert.equal((await patch(owner, { title: '잘못된\n입력' })).status, 422);
+    assert.equal((await patch(owner, { ...body, userId: other.id })).status, 422);
+    const denied = await patch(other, body);
+    assert.equal(denied.status, 404);
+    assert.deepEqual(denied, await patch(other, body, randomUUID()));
+    assert.deepEqual(await list(owner), [room]);
+    const updated = await patch(owner, body);
+    assert.equal(updated.status, 200);
+    assert.deepEqual(updated.body.data, { ...room, title: body.title.trim() });
+    assert.deepEqual(await list(owner), [updated.body.data]);
+    assert.equal((await list(other))[0].title, 'OWN_B-question');
+    assert.deepEqual(await request('/usage', owner), quota);
     assert.deepEqual(await observedWrites(), before);
   });
 

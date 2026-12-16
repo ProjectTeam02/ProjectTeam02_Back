@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const path = require('node:path');
 
 // E-2 학습 알림 대상 선정·중복 방지를 실제 PostgreSQL로 확인 (시간대 계산·UNIQUE·스키마 이름 SQL)
@@ -223,6 +223,22 @@ test('남은 일정과 완료 기록에 따라 학습 시작·오전 일정 알�
       await run('11:01', ['late']);
       await run('16:00', ['startOnly']);
     });
+
+  await t.test('테스트 푸시는 예약 설정과 발송 이력을 바꾸지 않고 같은 날 학습 알림도 받을 수 있다', async () => {
+    // 같은 트랜잭션에서 실제 기기 조회와 예약 발송을 실행하고 Expo 전송만 대체한다.
+    const devices = require('../../src/modules/devices/device.service')(manager, { pushClient });
+    const userId = await make('manual', null);
+    const input = { deviceUuid: 'manual' + suffix, testId: randomUUID() };
+    const before = await manager.findOneByOrFail(E.UserSetting, { userId });
+    sent.length = 0;
+    assert.deepEqual(await devices.sendTestPush(userId, input), { accepted: true, testId: input.testId });
+    assert.deepEqual(sent.map(m => [byToken.get(m.to), m.data]), [['manual', { type: 'TEST_PUSH', testId: input.testId }]]);
+    assert.deepEqual(await manager.findOneByOrFail(E.UserSetting, { userId }), before);
+    assert.equal(await manager.countBy(E.NotificationLog, { userId }), 0);
+    await manager.update(E.UserSetting, { userId }, { reminderEnabled: true, reminderTime: '22:21' });
+    await run('22:21', ['manual']);
+    await run('22:21', []);
+  });
 
   const logs = await manager.findBy(E.NotificationLog, { userId: In([...users.keys()]) });
   assert.deepEqual(logs.map(row => [users.get(row.userId), row.notificationType]).sort(), expectedLogs.sort());
