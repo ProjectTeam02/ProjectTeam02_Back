@@ -20,9 +20,11 @@ const characterRoutes = require('../modules/characters/character.routes');
 const extendedApiRoutes = require('../modules/extended-api/extended-api.routes');
 const deviceRoutes = require('../modules/devices/device.routes');
 const learnerGenerationRoutes = require('../modules/questions/learner-generation.routes');
+const adminReviewRoutes = require('../modules/questions/learner-admin-review.routes');
 
 const router = express.Router();
 
+router.use('/admin/reviews', adminReviewRoutes());
 router.use(normalStageRoutes);
 router.use('/auth', authRoutes);
 router.use('/users/me/devices', deviceRoutes);
