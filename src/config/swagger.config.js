@@ -9,6 +9,7 @@ const errorResponse = {
 };
 
 const auth = [{ bearerAuth: [] }];
+const adminReviews = require('./admin-review.swagger');
 
 module.exports = {
   definition: {
@@ -28,7 +29,10 @@ module.exports = {
       { name: 'Health', description: '서비스 연결 상태' },
     ],
     components: {
-      securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
+      securitySchemes: {
+        bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+        reviewAccess: { type: 'http', scheme: 'bearer', bearerFormat: 'Cloudflare Access JWT' },
+      },
       schemas: {
         Error: { type: 'object', properties: { success: { type: 'boolean', example: false }, message: { type: 'string' }, code: { type: 'string' } } },
         SignupRequest: { type: 'object', required: ['email', 'password', 'nickname'], properties: { email: { type: 'string', format: 'email', maxLength: 255, example: 'learner@example.com' }, password: { type: 'string', format: 'password', minLength: 8, maxLength: 128, example: 'password123' }, passwordConfirm: { type: 'string', format: 'password', description: '선택. 보내면 password와 같아야 함' }, nickname: { type: 'string', minLength: 1, maxLength: 30, example: 'leren-user' } } },
@@ -57,6 +61,7 @@ module.exports = {
       },
     },
     paths: {
+      ...adminReviews,
       '/health': { get: { tags: ['Health'], summary: 'Node.js 프로세스 상태', responses: { 200: { description: 'UP' } } } },
       '/api/v1/health/ready': { get: { tags: ['Health'], summary: 'DB와 FastAPI 준비 상태', responses: { 200: { description: 'READY' }, 503: errorResponse } } },
       '/api/v1/health/dependencies': { get: { tags: ['Health'], summary: '의존성 연결 상태', responses: { 200: { description: '상태 조회' } } } },

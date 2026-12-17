@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { randomBytes, randomUUID } = require('node:crypto');
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { writeFile } = require('node:fs/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 const express = require('express');
@@ -16,6 +16,7 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
   const makeService = require('../../src/modules/questions/learner-generation.service');
   const makeRoutes = require('../../src/modules/questions/learner-generation.routes');
   const review = require('../../src/modules/questions/learner-generation-review.service');
+  const { listReviews, getReview, decideReview } = require('../../src/modules/questions/learner-admin-review.service');
   const readyService = require('../../src/modules/notifications/review-ready.service');
   const app = require('../../src/app');
   const oldSecret = env.jwtAccessSecret;
@@ -665,6 +666,84 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
     assert.equal(result.failureCode, 'GENERATOR_OUTCOME_UNKNOWN');
     assert.equal((await linked(timed.requestId)).length, 0);
     assert.equal(started.length, before + 2);
+  });
+  await t.test('web review verifies the actor and the exact batch, then releases it once using app_user', async () => {
+    const hash = text => createHash('sha256').update(text).digest('hex');
+    const email = `admin-${suffix}@example.com`;
+    const admin = await save(E.User, { email, nickname: `LG-admin-${suffix}` });
+    const reviewer = { email, identityHash: hash(email), userIdHash: hash(admin.userId) };
+    const wrongPin = { ...reviewer, userIdHash: hash(randomUUID()) };
+    const owner = await actor('web');
+    const entry = await fixtures();
+    await entry.addWrong(owner);
+    await exhaust(owner, entry);
+    const { requestId } = data(await start(api, owner, entry, 'web-review'), 202).job;
+    await waitFor(owner, entry, 'PENDING_REVIEW');
+    await assert.rejects(() => listReviews(db, wrongPin), { statusCode: 403 });
+    await assert.rejects(() => getReview(db, null, requestId), { statusCode: 403 });
+    await assert.rejects(() => getReview(db, reviewer, randomUUID()), { statusCode: 404 });
+    const list = await listReviews(db, reviewer, { status: 'REVIEW_PENDING', limit: 1, offset: 0 });
+    assert.equal(list.items[0].requestId, requestId);
+    assert.equal(list.items[0].questionCount, 2);
+    assert.equal(list.total, list.counts.REVIEW_PENDING);
+    assert.equal(list.items[0].userId, undefined);
+    assert.deepEqual((await listReviews(db, reviewer, { status: 'REVIEW_PENDING', offset: list.total })).items, []);
+    const initial = await getReview(db, reviewer, requestId);
+    assert.equal(initial.originalQuestion, entry.original.questionText);
+    assert.match(initial.version, /^[0-9a-f]{64}$/);
+    assert.ok(initial.questions.every(q => q.shapeOk && q.sourcesCurrent && q.choices.length === 4));
+    assert.equal(initial.questions[0].sources[0].generatedVersion, 'v1');
+    const input = { requestId, decision: 'APPROVE', comment: '웹 검수 완료', reusable: true, version: initial.version };
+    await assert.rejects(() => decideReview(db, wrongPin, input), { statusCode: 403 });
+    await assert.rejects(() => decideReview(db, reviewer, { ...input, version: '' }), { statusCode: 422 });
+    await operator.query("UPDATE ai.rag_documents SET version = 'v2' WHERE document_id = $1", [entry.documentId]);
+    const changedSource = await getReview(db, reviewer, requestId);
+    assert.equal(changedSource.questions[0].sourcesCurrent, false);
+    assert.equal(changedSource.questions[0].sources[0].currentVersion, 'v2');
+    await assert.rejects(() => decideReview(db, reviewer, { ...input, version: changedSource.version }), { statusCode: 409 });
+    await operator.query("UPDATE ai.rag_documents SET version = 'v1' WHERE document_id = $1", [entry.documentId]);
+    await db.getRepository(E.QuestionChoice).update({ questionId: initial.questions[0].questionId, baseOrder: 2 },
+      { feedbackText: '정정된 피드백' });
+    await assert.rejects(() => decideReview(db, reviewer, input), { statusCode: 409 });
+    const updated = await getReview(db, reviewer, requestId);
+    assert.notEqual(updated.version, initial.version);
+    const settled = await Promise.allSettled([db, replica].map(connection =>
+      decideReview(connection, reviewer, { ...input, version: updated.version, reviewerId: owner.userId })));
+    assert.equal(settled.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(settled.find(result => result.status === 'rejected').reason.statusCode, 409);
+    const approved = await getReview(db, reviewer, requestId);
+    assert.equal(approved.status, 'APPROVED');
+    assert.equal(approved.reviewComment, input.comment);
+    assert.equal(approved.reusable, true);
+    assert.ok(approved.reviewedAt);
+    const job = await db.getRepository(E.AiRequest).findOneByOrFail({ requestId });
+    assert.deepEqual(job.knowledgeScope.learnerReview.reviewDecision.audit,
+      { identityHash: reviewer.identityHash, mapping: 'MEMBER', version: updated.version });
+    assert.ok((await linked(requestId)).every(q => q.reviewedBy === admin.userId));
+    assert.equal((await state(second, owner, entry)).status, 'READY');
+    const pool = data(await http(api, owner, 'GET', entry.root));
+    assert.equal(pool.preparedCount, 3);
+    assert.ok(approved.questions.some(q => q.questionId === pool.nextQuestion.questionId));
+
+    // 앱 계정 없는 팀 검수자는 명시적인 감사 FK만 사용하며 실제 검수자 식별 기록을 남긴다.
+    const teamEmail = `team-${suffix}@example.com`;
+    const team = { email: teamEmail, identityHash: hash(teamEmail), auditUserHash: reviewer.userIdHash };
+    const other = await fixtures();
+    await other.addWrong(owner);
+    await exhaust(owner, other);
+    const rejectedId = data(await start(api, owner, other, 'web-reject'), 202).job.requestId;
+    await waitFor(owner, other, 'PENDING_REVIEW');
+    const pending = await getReview(db, team, rejectedId);
+    const reject = { requestId: rejectedId, decision: 'REJECT', comment: '근거 보완 필요', version: pending.version };
+    await assert.rejects(() => decideReview(db, team, { ...reject, reusable: true }), { statusCode: 422 });
+    assert.equal((await decideReview(db, team, reject)).status, 'REJECTED');
+    assert.equal((await state(second, owner, other)).failureCode, 'REVIEW_REJECTED');
+    const rejected = await db.getRepository(E.AiRequest).findOneByOrFail({ requestId: rejectedId });
+    assert.deepEqual(rejected.knowledgeScope.learnerReview.reviewDecision.audit,
+      { identityHash: team.identityHash, mapping: 'AUDIT_FK', version: pending.version });
+    await db.getRepository(E.User).update({ userId: admin.userId }, { accountStatus: 'SUSPENDED' });
+    await assert.rejects(() => listReviews(db, reviewer), { statusCode: 403 });
+    await assert.rejects(() => listReviews(db, team), { statusCode: 403 });
   });
   if (process.env.LEREN_GENERATION_EVIDENCE_PATH) {
     await writeFile(process.env.LEREN_GENERATION_EVIDENCE_PATH, JSON.stringify(observations, null, 2) + '\n');
