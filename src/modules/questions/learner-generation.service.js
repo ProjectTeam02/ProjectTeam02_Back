@@ -7,12 +7,16 @@ const content = require('./learner-generation-content');
 const sharing = require('./reserve-sharing');
 const { saveDraft } = require('./question.repository');
 
-async function jobStatus(manager, job, original) {
+// 전송 결과를 모르는 오류, 저장 오류, 검수 반려는 새 요청으로 우회하지 않는다.
+const retryableFailures = new Set(['GENERATOR_REPORTED_FAILURE', 'DUPLICATE_GENERATED_QUESTION', 'DISPATCH_EXPIRED']);
+const exhausted = pool => pool.length > 0 && pool.every(row => row.completed);
+
+async function jobStatus(manager, job, original, pool) {
   if (!job) return null;
   const details = jobs.scope(job);
   // 재사용 배정과 생성 작업은 서로 독립적이다. 아직 풀 수 있는 배정분은 검수 중에도 표시한다.
   const assigned = details.reuseCount > 0
-    ? (await reservePool.findPool(manager, job.userId, original)).filter(row => row.assignmentRequestId === job.requestId)
+    ? (pool ?? await reservePool.findPool(manager, job.userId, original)).filter(row => row.assignmentRequestId === job.requestId)
     : [];
   let status, failureCode = null, questionCount = 0;
   if (job.status === 'RESERVED') status = details.dispatchedAt ? 'GENERATING' : 'ACCEPTED';
@@ -43,7 +47,7 @@ async function jobStatus(manager, job, original) {
     questionCount = 0;
   }
   if (status === 'READY') questionCount += assigned.length;
-  return { requestId: job.requestId, conceptId: details.conceptId, status, questionCount, failureCode,
+  return { requestId: job.requestId, conceptId: details.conceptId, status, questionCount, failureCode, canRetry: false,
     requestedAt: job.reservedAt, generationCompletedAt: job.completedAt };
 }
 
@@ -54,6 +58,17 @@ function availablePolicy(generator, policy) {
 }
 
 module.exports = function learnerGeneration(dataSource, { generator, policy } = {}) {
+  async function latestStatus(manager, job, original) {
+    const candidate = job?.status === 'FAILED' && retryableFailures.has(job.errorCode) && availablePolicy(generator, policy);
+    const pool = candidate ? await reservePool.findPool(manager, job.userId, original) : null;
+    const view = await jobStatus(manager, job, original, pool);
+    // 실패 DTO의 questionCount는 0이므로 실제 저장 여부는 DB에서 별도로 확인한다.
+    if (candidate && view.status === 'FAILED' && exhausted(pool)) {
+      view.canRetry = (await jobs.linkedQuestions(manager, job.requestId)).length === 0;
+    }
+    return { view, pool };
+  }
+
   async function request(userId, questionId, suppliedKey) {
     return dataSource.transaction(async manager => {
       // Obtain the user lock before the ownership and exhaustion reads.
@@ -64,16 +79,17 @@ module.exports = function learnerGeneration(dataSource, { generator, policy } = 
       const key = learnerQuestionKey(userId, conceptId, suppliedKey);
       await jobs.expire(manager, userId, conceptId);
       const replay = await jobs.replay(manager, userId, conceptId, key);
-      if (replay) return { status: await jobStatus(manager, replay, original) };
       const latest = await jobs.latest(manager, userId, conceptId);
-      const current = await jobStatus(manager, latest, original);
-      if (current && current.status !== 'READY') {
+      if (replay && replay.requestId !== latest?.requestId) return { status: await jobStatus(manager, replay, original) };
+      const { view: current, pool: retryPool } = await latestStatus(manager, latest, original);
+      if (replay) return { status: current };
+      if (current && current.status !== 'READY' && !current.canRetry) {
         await jobs.recordAlias(manager, latest, key);
         return { status: current };
       }
 
-      const pool = await reservePool.findPool(manager, userId, original);
-      if (!pool.length || pool.some(row => !row.completed)) {
+      const pool = retryPool ?? await reservePool.findPool(manager, userId, original);
+      if (!exhausted(pool)) {
         if (current) {
           await jobs.recordAlias(manager, latest, key);
           return { status: current };
@@ -111,7 +127,7 @@ module.exports = function learnerGeneration(dataSource, { generator, policy } = 
       const original = await requireWrongOriginal(manager, userId, questionId);
       await jobs.expire(manager, userId, original.conceptId);
       const job = await jobs.latest(manager, userId, original.conceptId);
-      const view = await jobStatus(manager, job, original);
+      const { view } = await latestStatus(manager, job, original);
       const batchId = jobs.scope(job)?.assignmentBatchId;
       // 빌드 6은 같은 READY ID를 두 번 새로고침하지 않는다. 배정분만 먼저 보이는
       // GET에서는 배정 묶음 ID를 사용하고, 검수 대기·승인 후에는 실제 생성 ID를 쓴다.

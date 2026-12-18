@@ -142,12 +142,15 @@ module.exports = {
       requestId: reviewId, conceptId: reviewId,
       status: { type: 'string', enum: ['ACCEPTED', 'GENERATING', 'PENDING_REVIEW', 'READY', 'FAILED'] },
       questionCount: reviewCount, failureCode: { type: 'string', nullable: true },
+      canRetry: { type: 'boolean', description: '확정 실패 후 사용자가 새 키로 추가 문항을 다시 요청할 수 있는지 여부' },
       requestedAt: reviewTimestamp, generationCompletedAt: { ...reviewTimestamp, nullable: true },
     }, {
       generationRequestId: { ...reviewId, description: '부분 배정분만 준비된 GET 응답에서 사용자의 실제 생성 작업 ID. 이때 requestId는 배정 묶음 ID입니다.' },
     }),
     LearnerGenerationStatus: reviewObject({
       job: { type: 'object', nullable: true, allOf: [reviewRef('LearnerGenerationJob')] },
+    }, {
+      retryableJob: { allOf: [reviewRef('LearnerGenerationJob')], description: 'GET에서 재요청 가능한 실패 작업에만 포함합니다. 이때 job은 null입니다.' },
     }),
     ReviewReserveOverview: reviewObject({
       ...reserveProgressProperties,
@@ -261,7 +264,7 @@ module.exports = {
     '/api/v1/reviews/items/{questionId}/reserve/generation': {
       get: {
         ...only(secure('내 추가 문항 생성 상태 조회', [uuid('questionId')], undefined, {
-          200: reviewResponse('현재 작업 및 상태. 요청 이력이 없으면 job은 null', reviewRef('LearnerGenerationStatus')),
+          200: reviewResponse('요청 이력이 없거나 재요청 가능하면 job은 null. 후자는 retryableJob에 실패 이력 제공', reviewRef('LearnerGenerationStatus')),
           404: originalNotFound,
         }), [200, 401, 404, 422, 503]),
         description: '본인의 확정 오답 원문에 연결된 개념으로 조회합니다. 만료 작업을 실패로 정리하며 생성기는 호출하지 않습니다.',
@@ -277,7 +280,7 @@ module.exports = {
           409: { ...error, description: '예비 문항이 소진되지 않았거나 승인 근거·학습 목표가 없음' },
           503: { ...error, description: '생성기 또는 정책 미설정, 또는 서버가 일시적으로 처리할 수 없음' },
         }), [200, 202, 401, 404, 409, 422, 503]),
-        description: '명시적 요청만 처리합니다. 본문과 쿼리는 생략합니다. 재사용 승인 문항을 먼저 배정하고 부족분만 생성합니다. 202에서도 풀 수 있는 배정분이 있으면 READY입니다. 소진 후 나머지 검수 상태를 다시 조회하세요.',
+        description: '명시적 요청만 처리합니다. 재요청 가능한 실패는 새 키를 사용하고 같은 요청의 재전송은 기존 키를 유지합니다. 본문과 쿼리는 생략합니다. 재사용 승인 문항을 먼저 배정하고 부족분만 생성합니다. 202에서도 풀 수 있는 배정분이 있으면 READY입니다. 소진 후 나머지 검수 상태를 다시 조회하세요.',
       },
     },
     '/api/v1/reviews/attempts': {
