@@ -166,7 +166,11 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
     return { root, gen, concept, topic, stage, original, reserve, documentId, addWrong };
   }
   const start = (base, who, entry, key) => http(base, who, 'POST', entry.gen, { key });
-  const state = async (base, who, entry) => data(await http(base, who, 'GET', entry.gen)).job;
+  const statusData = async (base, who, entry) => data(await http(base, who, 'GET', entry.gen));
+  const state = async (base, who, entry) => {
+    const { job, retryableJob } = await statusData(base, who, entry);
+    return retryableJob ?? job;
+  };
   const waitFor = (who, entry, status) => eventually(() => state(second, who, entry), job => job?.status === status);
   const linked = requestId => db.getRepository(E.Question).findBy({ generationRequestId: requestId });
   async function answer(who, attempt) {
@@ -337,7 +341,10 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
     await waitFor(owner, entry, 'PENDING_REVIEW');
     assert.notEqual(renewed.requestId, accepted.requestId);
     await decide(renewed.requestId, 'REJECT');
-    assert.equal((await state(api, owner, entry)).failureCode, 'REVIEW_REJECTED');
+    const rejected = await statusData(api, owner, entry);
+    assert.equal(rejected.job.failureCode, 'REVIEW_REJECTED');
+    assert.equal(rejected.job.canRetry, false);
+    assert.equal(data(await start(second, owner, entry, 'after-rejection')).job.requestId, renewed.requestId);
     assert.equal((await first.runOnce()).reserved, 0);
   });
 
@@ -565,7 +572,87 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
     }
   });
 
-  await t.test('fails closed on invalid concept, source, duplicate, save failure, and transport errors', async () => {
+  await t.test('첫 승인분 소진 후 두 번째 생성 실패 시 새 키로 한 번만 재요청하고 구버전 GET으로도 복구한다', async () => {
+    const owner = await actor('retry');
+    const entry = await fixtures();
+    await entry.addWrong(owner);
+    await exhaust(owner, entry);
+    const initial = data(await start(api, owner, entry, 'first'), 202).job;
+    await waitFor(owner, entry, 'PENDING_REVIEW');
+    await decide(initial.requestId);
+    for (let n = 0; n < policy.questionCount; n++) await submit(owner, await openReserve(owner, entry));
+    assert.equal((await overview(owner, entry)).state, 'EXHAUSTED');
+
+    behavior.set(entry.concept.conceptId, input => ({
+      status: 'FAILED', requestId: input.requestId, conceptId: input.concept.conceptId,
+    }));
+    const rejected = data(await start(second, owner, entry, 'second'), 202).job;
+    const failed = await waitFor(owner, entry, 'FAILED');
+    assert.equal(failed.failureCode, 'GENERATOR_REPORTED_FAILURE');
+    assert.equal(failed.canRetry, true);
+    assert.equal(failed.requestId, rejected.requestId);
+    const before = started.length;
+    // 기존 앱은 job만 보고 새 요청 버튼을 표시한다. 조회와 이전 키의 재전송은 생성하지 않는다.
+    assert.deepEqual(await statusData(api, owner, entry), { job: null, retryableJob: failed });
+    assert.deepEqual(await statusData(second, owner, entry), { job: null, retryableJob: failed });
+    assert.deepEqual(data(await start(api, owner, entry, 'second')), { job: failed });
+    assert.equal((await statusData(disabled, owner, entry)).job.canRetry, false);
+    assert.equal(started.length, before);
+
+    behavior.delete(entry.concept.conceptId);
+    const retries = await Promise.all([
+      start(api, owner, entry, 'retry'), start(second, owner, entry, 'retry'), start(second, owner, entry, 'other-key'),
+    ]);
+    assert.deepEqual(retries.map(response => response.status).sort(), [200, 200, 202]);
+    const next = await waitFor(owner, entry, 'PENDING_REVIEW');
+    assert.ok(retries.every(response => response.body.data.job.requestId === next.requestId));
+    assert.notEqual(next.requestId, failed.requestId);
+    assert.equal(next.canRetry, false);
+    assert.deepEqual(data(await start(api, owner, entry, 'second')).job, { ...failed, canRetry: false });
+    assert.equal(started.length, before + 1);
+    assert.equal((await linked(failed.requestId)).length, 0);
+    await decide(next.requestId);
+    assert.equal((await state(api, owner, entry)).status, 'READY');
+    assert.equal((await overview(owner, entry)).state, 'AVAILABLE');
+  });
+
+  await t.test('혼합 배정에서 생성이 실패해도 기존 배정분을 모두 풀어야 다시 요청할 수 있다', async () => {
+    const { entry, recipient } = await approvedPair();
+    const three = await serverFor(makeService(replica, { generator, policy: { ...policy, questionCount: 3 } }));
+    behavior.set(entry.concept.conceptId, input => ({
+      status: 'FAILED', requestId: input.requestId, conceptId: input.concept.conceptId,
+    }));
+    const job = data(await start(three, recipient, entry, 'mixed-failure'), 202).job;
+    await eventually(() => db.getRepository(E.AiRequest).findOneByOrFail({ requestId: job.requestId }),
+      row => row.status === 'FAILED');
+    const before = started.length;
+    const partial = await statusData(three, recipient, entry);
+    assert.equal(partial.job.status, 'READY');
+    assert.equal(partial.job.canRetry, false);
+    assert.equal(data(await start(three, recipient, entry, 'too-early')).job.requestId, job.requestId);
+    for (let n = 0; n < 2; n++) await submit(recipient, await openReserve(recipient, entry));
+    const exhausted = await statusData(three, recipient, entry);
+    assert.equal(exhausted.job, null);
+    assert.equal(exhausted.retryableJob.requestId, job.requestId);
+    assert.equal(data(await start(three, recipient, entry, 'too-early')).job.requestId, job.requestId);
+    assert.equal(started.length, before);
+  });
+
+  await t.test('실패로 남은 작업에 실제 문항이 연결되어 있으면 재요청을 막는다', async () => {
+    const owner = await actor('linked');
+    const entry = await fixtures();
+    await entry.addWrong(owner);
+    await exhaust(owner, entry);
+    const job = data(await start(api, owner, entry, 'linked'), 202).job;
+    await waitFor(owner, entry, 'PENDING_REVIEW');
+    await operator.getRepository(E.AiRequest).update(job.requestId, {
+      status: 'FAILED', errorCode: 'GENERATOR_REPORTED_FAILURE',
+    });
+    assert.equal((await statusData(second, owner, entry)).job.canRetry, false);
+    assert.equal(data(await start(api, owner, entry, 'different')).job.requestId, job.requestId);
+  });
+
+  await t.test('only confirmed failures can start fresh jobs after validation, save and transport errors', async () => {
     const scenarios = [
       ['concept', input => ({ ...responseFor(input), conceptId: randomUUID() }), 'INVALID_GENERATOR_OUTPUT'],
       ['source', input => {
@@ -610,8 +697,18 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
         assert.equal(failed.failureCode, code);
         assert.equal((await linked(created.requestId)).length, 0);
         assert.equal(data(await start(second, owner, entry, label)).job.requestId, created.requestId);
-        assert.equal(data(await start(second, owner, entry, 'new-key')).job.requestId, created.requestId);
         assert.equal(started.length, before + 1);
+        if (code === 'GENERATOR_REPORTED_FAILURE' || code === 'DUPLICATE_GENERATED_QUESTION') {
+          assert.equal(failed.canRetry, true);
+          behavior.delete(entry.concept.conceptId);
+          assert.notEqual(data(await start(second, owner, entry, 'new-key'), 202).job.requestId, created.requestId);
+          await waitFor(owner, entry, 'PENDING_REVIEW');
+          assert.equal(started.length, before + 2);
+        } else {
+          assert.equal(failed.canRetry, false);
+          assert.deepEqual(data(await start(second, owner, entry, 'new-key')), { job: failed });
+          assert.equal(started.length, before + 1);
+        }
         if (label === 'network') observations.failed = await http(second, owner, 'GET', entry.gen);
       }
     } finally {
@@ -633,7 +730,10 @@ test('learner generation through Express, two services and PostgreSQL', { skip: 
       `, [requestId]);
     }
     await expire(reservation.status.requestId);
-    assert.equal((await state(second, owner, entry)).failureCode, 'DISPATCH_EXPIRED');
+    const expired = await statusData(second, owner, entry);
+    assert.equal(expired.job, null);
+    assert.equal(expired.retryableJob.failureCode, 'DISPATCH_EXPIRED');
+    assert.equal(expired.retryableJob.canRetry, true);
     await primaryService.dispatch(reservation.dispatch);
     assert.equal(started.length, before);
 
