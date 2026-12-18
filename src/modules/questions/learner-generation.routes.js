@@ -12,7 +12,9 @@ module.exports = function routes(service = learnerGeneration(AppDataSource, inte
   const path = '/reviews/items/:questionId/reserve/generation';
   router.get(path, auth, validate(question), asyncHandler(async (req, res) => {
     const job = await service.get(req.user.sub, req.params.questionId);
-    res.json({ success: true, data: { job } });
+    // 구버전 앱은 job이 null일 때 새 요청 버튼을 표시한다. 실패 이력은 별도 필드에 유지한다.
+    const data = job?.canRetry ? { job: null, retryableJob: job } : { job };
+    res.json({ success: true, data });
   }));
   router.post(path, auth, validate(question), asyncHandler(async (req, res) => {
     const { status, dispatch } = await service.request(req.user.sub, req.params.questionId, req.get('Idempotency-Key'));
